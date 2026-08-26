@@ -217,11 +217,46 @@ pub enum PlanWarning {
         item_name: String,
         ipm: f32,
     },
-    /// Every source for the item is assigned but the caps fall short.
+    /// The item has sources and they still cannot cover its demand —
+    /// either their declared caps leave a remainder, or a cap asks for
+    /// more than the producer actually exports. The lever is another
+    /// source, or more headroom on one that already exists.
+    ///
+    /// Strictly about the outside. A local build rate the plan had to
+    /// outgrow is `LocalCapExceeded`, because "add a source" is the
+    /// wrong advice for a factory that has none.
     ImportShort {
         item_id: String,
         item_name: String,
         gap_ipm: f32,
+    },
+    /// A declared local build rate the plan could not keep. Distinct
+    /// from `ImportShort`: nothing is short on the source side, and the
+    /// lever is the cap the player typed rather than an import to add.
+    ///
+    /// Both figures travel because the breach is the distance between
+    /// them, and a reader who only has the distance cannot tell a cap
+    /// that is nearly right from one that is a tenth of the demand.
+    LocalCapExceeded {
+        item_id: String,
+        item_name: String,
+        cap_ipm: f32,
+        needed_ipm: f32,
+    },
+    /// A target offers more for export than the plan makes of it. A
+    /// target's `ipm` is the full rate including its export slice, so
+    /// the surplus is a wish: only `produced_ipm` ever leaves the
+    /// factory however the slice is declared, and the links other
+    /// factories draw against it come up short.
+    ///
+    /// Saveable on purpose — declaring the export first and raising the
+    /// rate after is a normal way to work — but it belongs on the
+    /// designer's own banner rather than waiting for a validation run.
+    ExportOverTarget {
+        item_id: String,
+        item_name: String,
+        export_ipm: f32,
+        produced_ipm: f32,
     },
     /// A liquid byproduct nobody consumes — solids can go to the sink,
     /// a stranded fluid stalls the whole line in game.

@@ -141,7 +141,7 @@ function ClaimChip({
       ? previewExtractorIpm(draftExtractor.baseIpm, row.purity, draft.clockPct)
       : 0
     : row.itemsPerMinute;
-  const ipmLabel = ipm > 0 ? `${Math.round(ipm)} ipm` : null;
+  const ipmLabel = ipm > 0 ? `${num(ipm)} ipm` : null;
   // Both badges are verdicts the backend passed on the *saved* claim, so
   // neither can speak for a draft. The invalid-extractor one is moot the
   // moment the editor opens (it seeds a valid building). The port cap

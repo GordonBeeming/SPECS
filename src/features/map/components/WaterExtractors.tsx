@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Droplets, Lock, LockOpen, Plus, Trash2 } from "lucide-react";
 
 import { Button } from "@/shared/ui/Button";
@@ -8,6 +8,14 @@ import { FilterSelect } from "@/shared/ui/FilterSelect";
 import { num } from "@/shared/format/rates";
 import { factoryPickerOptions, type FactoryPickerCandidate } from "../transform";
 import type { WaterExtractorGroup } from "@/features/resources/types";
+// Both live in MapView.tsx, which itself renders WaterExtractorPopover
+// — the cycle resolves fine since `defaultClaimFactoryId` is a hoisted
+// function declaration only ever called from inside a component body,
+// never read at module-evaluation time. One implementation is the
+// point: the node claim card and this card rank a fresh binding's
+// default on the same shortfall ledgers, and a second copy of the rule
+// is a second place for the two to quietly disagree.
+import { defaultClaimFactoryId } from "./MapView";
 
 // Mirror of MapView's CLICK_THRESHOLD_PX — mousedown→up under this is
 // a click, past it is a drag.
@@ -18,9 +26,10 @@ export interface WaterExtractorPinProps {
   x: number;
   y: number;
   selected: boolean;
-  /** Single click — flips the lock so drag-to-bind is one tap away. */
-  onToggleLock: () => void;
-  /** Double click — opens the editor popover. */
+  /** Click — opens the editor popover, the same gesture a node marker
+   * uses. Locking is the editor's own labelled control now; a bare
+   * click used to flip the lock silently instead of opening anything,
+   * with no tooltip saying that's what it did. */
   onOpenEditor: () => void;
   onDragEnd: (pt: { x: number; y: number }) => void;
   /** Locked groups don't move — dragging starts the bind-to-factory
@@ -37,15 +46,14 @@ export interface WaterExtractorPinProps {
   pinScale: number;
 }
 
-/** Droplet marker for a group of water extractors. Click toggles the
- * lock, double-click opens the editor, hold + drag moves it (or binds
- * it to a factory when locked). */
+/** Droplet marker for a group of water extractors. Click opens the
+ * editor, same as a node marker; hold + drag moves it (or binds it to
+ * a factory when locked). */
 export function WaterExtractorPin({
   group,
   x,
   y,
   selected,
-  onToggleLock,
   onOpenEditor,
   onDragEnd,
   onStartBindDrag,
@@ -54,18 +62,6 @@ export function WaterExtractorPin({
 }: WaterExtractorPinProps) {
   const startRef = useRef<{ clientX: number; clientY: number; moved: boolean } | null>(null);
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
-  // The lock toggle waits out the double-click window — firing it per
-  // click would toggle twice off the same stale state (both clicks
-  // compute !locked from the same render) and end up flipped instead
-  // of net-zero.
-  const clickTimerRef = useRef<number | null>(null);
-  const scheduleToggleLock = () => {
-    if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current);
-    clickTimerRef.current = window.setTimeout(() => {
-      clickTimerRef.current = null;
-      onToggleLock();
-    }, 230);
-  };
   const totalCount = group.count + (group.count2 ?? 0);
 
   return (
@@ -82,40 +78,28 @@ export function WaterExtractorPin({
       className={`specs-map-pin relative cursor-grab rounded-md border-2 px-1.5 py-0.5 text-[11px] font-medium text-fg shadow-sm active:cursor-grabbing ${
         selected ? "border-accent bg-accent/25" : "border-accent/70 bg-bg-raised/95 hover:bg-bg-raised"
       }`}
-      title={`${totalCount}× Water Extractor · ${num(group.outputIpm)} m³/min — click to ${
-        group.locked ? "unlock" : "lock"
-      } · double-click to edit · hold and drag to ${
+      title={`${totalCount}× Water Extractor · ${num(group.outputIpm)} m³/min — click to open · hold and drag to ${
         group.locked ? "bind to a factory" : "move"
       }`}
       onClick={(e) => {
-        // Lock toggling happens in the mouseup handler — stop the
+        // Opening happens in the mouseup handler below — stop the
         // synthetic click from bubbling to the map container, which
         // would clear any selection (same trick as node markers).
         e.stopPropagation();
-      }}
-      onDoubleClick={(e) => {
-        e.stopPropagation();
-        // Cancel the pending single-click lock toggle — the user
-        // wanted the editor, not a lock change.
-        if (clickTimerRef.current) {
-          window.clearTimeout(clickTimerRef.current);
-          clickTimerRef.current = null;
-        }
-        onOpenEditor();
       }}
       onMouseDown={(e) => {
         e.preventDefault();
         e.stopPropagation();
         if (group.locked) {
           // Locked in place — the drag becomes "wire me to a factory";
-          // a plain click (under the threshold) unlocks instead. The
-          // map owns the drag; the pin owns the debounced click.
+          // a plain click (under the threshold) opens the editor
+          // instead. The map owns the drag; the pin owns the click.
           const sx = e.clientX;
           const sy = e.clientY;
           const onUp = (ev: MouseEvent) => {
             window.removeEventListener("mouseup", onUp);
             if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < CLICK_THRESHOLD_PX) {
-              scheduleToggleLock();
+              onOpenEditor();
             }
           };
           window.addEventListener("mouseup", onUp);
@@ -142,7 +126,7 @@ export function WaterExtractorPin({
           if (!s) return;
           if (!s.moved) {
             setHoverPos(null);
-            scheduleToggleLock();
+            onOpenEditor();
             return;
           }
           const scale = currentScale();
@@ -169,6 +153,15 @@ export function WaterExtractorPin({
 export interface WaterExtractorPopoverProps {
   group: WaterExtractorGroup;
   factories: FactoryPickerCandidate[];
+  /** Factories still short of water — what a fresh (unbound) group's
+   * "Feeds factory" default is ranked on before distance, via
+   * `defaultClaimFactoryId`. Undefined reads as nobody short. */
+  shortOfResource?: ReadonlySet<string>;
+  /** True while the ledgers behind `shortOfResource` are still
+   * loading. This card is reachable the instant a placement lands —
+   * one map click, one query — so the default can't just answer from
+   * distance and leave that answer standing once the real ledgers land. */
+  shortfallsPending?: boolean;
   /**
    * One Water Extractor's output at 100% clock, from
    * `water_pump_ipm`. Passed in rather than written here so the live
@@ -195,6 +188,8 @@ export interface WaterExtractorPopoverProps {
 export function WaterExtractorPopover({
   group,
   factories,
+  shortOfResource,
+  shortfallsPending = false,
   pumpIpm,
   pending,
   onSave,
@@ -209,7 +204,39 @@ export function WaterExtractorPopover({
       ? { count: group.count2, clockPct: group.clock2Pct }
       : null,
   );
-  const [factoryId, setFactoryId] = useState<string | null>(group.factoryId ?? null);
+  const [factoryId, setFactoryId] = useState<string | null>(
+    group.factoryId ??
+      defaultClaimFactoryId(
+        { x: group.worldX, y: group.worldY },
+        factories,
+        null,
+        shortOfResource,
+        shortfallsPending,
+      ),
+  );
+  // Mirrors NodePopover's own recompute-on-landing effect in
+  // MapView.tsx: this card opens the instant a placement lands, which
+  // is routinely before the shortfall ledgers have resolved, so the
+  // very first default is computed without them. This fills the gap
+  // in, once, the moment they land — never for a saved binding or
+  // anything the player has already picked here, both of which are
+  // instructions rather than guesses.
+  const alreadyBound = group.factoryId != null;
+  const pickedByPlayer = useRef(false);
+  const settled = useRef(false);
+  useEffect(() => {
+    if (settled.current || shortfallsPending || alreadyBound || pickedByPlayer.current) return;
+    settled.current = true;
+    setFactoryId(
+      defaultClaimFactoryId(
+        { x: group.worldX, y: group.worldY },
+        factories,
+        null,
+        shortOfResource,
+        false,
+      ),
+    );
+  }, [shortfallsPending, alreadyBound, group, factories, shortOfResource]);
 
   // Previewed off the rate Rust computes the saved total from, never a
   // literal: a form that shows one number and stores another is the
@@ -325,7 +352,10 @@ export function WaterExtractorPopover({
           placeholder="— none —"
           options={factoryPickerOptions({ x: group.worldX, y: group.worldY }, factories)}
           value={factoryId}
-          onChange={setFactoryId}
+          onChange={(next) => {
+            pickedByPlayer.current = true;
+            setFactoryId(next);
+          }}
         />
       </label>
 

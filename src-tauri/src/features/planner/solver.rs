@@ -52,6 +52,19 @@ const UNKNOWN_RAW_WEIGHT: f64 = 1000.0;
 /// over-cap draw loses to any local chain that exists and still wins
 /// against stranding a fluid.
 const OVER_CAP_IMPORT_COST: f64 = 1_000.0;
+/// What breaching a declared local build rate costs per ipm. The cap is
+/// a real bound, but a bound that can make the problem infeasible is an
+/// error dressed as a constraint — cap a step at 20/min with nothing
+/// else supplying it and the plan has to render anyway (warn, don't
+/// block), so the breach is priced instead of forbidden.
+///
+/// Deliberately half `OVER_CAP_IMPORT_COST`: when the only way to meet
+/// demand is to break one of the two declared limits, breaking the local
+/// one is the smaller harm. More machines here is a decision this
+/// factory can carry out on its own; drawing past a source cap overdraws
+/// a factory that never agreed to it.
+const LOCAL_OVER_CAP_COST: f64 = 500.0;
+
 /// What a raw costs when this factory has no claimed node feeding it.
 /// Rarity says how much of a resource the whole map holds; it says
 /// nothing about whether *this* factory can reach any of it, which is
@@ -69,8 +82,16 @@ pub const WATER_ITEM_ID: &str = "Desc_Water_C";
 pub struct SolveInput<'a> {
     /// item → ipm the plan must produce (targets, full rate incl. exports).
     pub demands: &'a HashMap<String, f32>,
-    /// item → ipm arriving from other factories (mixed-item external
-    /// share). The LP treats it as free supply in the balance.
+    /// item → the ipm other factories are able to send (mixed-item
+    /// external share). A free *ceiling*, not a delivery: the LP draws
+    /// up to it and never more than the chain consumes.
+    ///
+    /// Offered rather than forced because the share is measured from the
+    /// previous refinement pass, and a pass that then consumes less
+    /// would have to put the difference somewhere — which is a
+    /// BYPRODUCT → SINK node for an item the factory never had a
+    /// surplus of, plus supply standing above demand for it. A ceiling
+    /// makes an over-estimate cost nothing but unused headroom.
     pub external_supply: &'a HashMap<String, f32>,
     /// Items fully cut from this factory (imports with no self row).
     /// Their consumption is recorded, never produced locally.
@@ -84,6 +105,23 @@ pub struct SolveInput<'a> {
     /// legitimate thing to mean, and planning the endgame backwards
     /// against a source factory that doesn't exist yet depends on it.
     pub import_caps: &'a HashMap<String, f32>,
+    /// item → the most of it this factory may build itself, from the
+    /// self row's declared local build rate. A real bound on the runs of
+    /// every recipe whose primary output is that item, not a price
+    /// signal: the whole point of the field is that the number the user
+    /// typed decides the size of the local line.
+    ///
+    /// Priced rather than forbidden (see `LOCAL_OVER_CAP_COST`), so a
+    /// cap the rest of the plan cannot live within still renders and
+    /// comes back as a warning.
+    ///
+    /// Byproducts are exempt — only a recipe whose PRIMARY output is the
+    /// item counts against the cap, matching how `candidates` already
+    /// decides what "produced locally" means. A cap that counted
+    /// byproducts would steer the mix away from a recipe for what falls
+    /// out of it as a side effect, which is not what "build 20 of these
+    /// here" says.
+    pub local_caps: &'a HashMap<String, f32>,
     /// raw item → ipm this factory's own claimed nodes deliver. A price
     /// signal, never a bound: outgrowing your claims is normal and comes
     /// back as `RawShort`, not as an infeasible LP.
@@ -109,7 +147,14 @@ pub struct PlanSolution {
     pub raw_extraction: HashMap<String, f64>,
     /// item → surplus ipm nobody consumes (solid: sinkable; fluid: warning).
     pub surplus: HashMap<String, f64>,
-    /// cut item → ipm consumed by the chain (becomes the import node).
+    /// item → ipm built here above its declared local build rate. Only
+    /// ever non-empty when no cheaper way to meet demand existed, so it
+    /// reads as "this cap could not be kept, and by how much".
+    pub over_local_cap: HashMap<String, f64>,
+    /// item → ipm the chain actually draws from outside it — a cut
+    /// item's whole consumption, or a mixed item's share of it. Becomes
+    /// the import node, so the node reads what the plan draws rather
+    /// than what its sources offered.
     pub imported: HashMap<String, f64>,
 }
 
@@ -353,6 +398,13 @@ pub fn solve(
             segments.push(remote);
             row.push((remote, 1.0));
         }
+        if supply > 0.0 {
+            // Free: another factory's machines already paid for it. The
+            // bound is what that factory can send.
+            let ext = problem.add_var(0.0, (0.0, supply));
+            import_vars.entry(item.clone()).or_default().push(ext);
+            row.push((ext, 1.0));
+        }
         if is_cut {
             // The import absorbs whatever the chain draws; the caller
             // turns the flow into the import node and its
@@ -392,8 +444,41 @@ pub fn solve(
         coalesced.retain(|(_, c)| c.abs() > 1e-12);
 
         // production − consumption + extraction + imports − surplus
-        //   = demand − external supply
-        problem.add_constraint(coalesced, ComparisonOp::Eq, demand - supply);
+        //   = demand
+        problem.add_constraint(coalesced, ComparisonOp::Eq, demand);
+    }
+
+    // Declared local build rates, as bounds on the local line rather
+    // than as a shove on the import share. Walked over `items`, which is
+    // already sorted, for the same reason the balance rows are — see
+    // `problem_items`.
+    //
+    // The cap is per item and an item can have several producers, so the
+    // row sums every candidate whose primary output is this item. `over`
+    // is what the cap could not hold back; it is priced, so the simplex
+    // reaches for it only when nothing else meets demand.
+    let mut over_cap_vars: HashMap<String, Variable> = HashMap::new();
+    for item in &items {
+        let Some(cap) = input.local_caps.get(item) else { continue };
+        let cap = cap.max(0.0) as f64;
+        let mut row: Vec<(Variable, f64)> = Vec::new();
+        for (idx, var) in &recipe_vars {
+            let r = recipes[*idx];
+            let primary = r.outputs.first().is_some_and(|o| o.item_id == *item);
+            if !primary {
+                continue;
+            }
+            if let Some(io) = r.outputs.iter().find(|o| o.item_id == *item) {
+                row.push((*var, io.per_minute as f64));
+            }
+        }
+        if row.is_empty() {
+            continue;
+        }
+        let over = problem.add_var(LOCAL_OVER_CAP_COST, (0.0, f64::INFINITY));
+        over_cap_vars.insert(item.clone(), over);
+        row.push((over, -1.0));
+        problem.add_constraint(row, ComparisonOp::Le, cap);
     }
 
     // A completed solve is always used. There is no wall-clock check
@@ -512,6 +597,13 @@ pub fn solve(
             })
             .collect(),
         imported: collect(&import_vars),
+        over_local_cap: over_cap_vars
+            .iter()
+            .filter_map(|(item, v)| {
+                let val = solution[*v];
+                (val >= REPORTABLE_IPM as f64).then(|| (item.clone(), val))
+            })
+            .collect(),
     })
 }
 
@@ -523,10 +615,19 @@ mod tests {
         GameData::from_bundled().unwrap()
     }
 
+    /// The per-item limits a solve can carry, named so a case says which
+    /// one it is setting rather than counting tuple positions.
+    #[derive(Default)]
+    struct Limits {
+        import_caps: HashMap<String, f32>,
+        claimed: HashMap<String, f32>,
+        local_caps: HashMap<String, f32>,
+    }
+
     /// Nothing capped and nothing claimed — the shape every pre-locality
     /// case had, and the one a brand-new factory still has.
-    fn no_limits() -> (HashMap<String, f32>, HashMap<String, f32>) {
-        (HashMap::new(), HashMap::new())
+    fn no_limits() -> Limits {
+        Limits::default()
     }
 
     fn base_input<'a>(
@@ -535,14 +636,15 @@ mod tests {
         cuts: &'a HashSet<String>,
         overrides: &'a HashMap<String, String>,
         alts: &'a HashSet<String>,
-        limits: &'a (HashMap<String, f32>, HashMap<String, f32>),
+        limits: &'a Limits,
     ) -> SolveInput<'a> {
         SolveInput {
             demands,
             external_supply: external,
             cut_items: cuts,
-            import_caps: &limits.0,
-            claimed_supply: &limits.1,
+            import_caps: &limits.import_caps,
+            local_caps: &limits.local_caps,
+            claimed_supply: &limits.claimed,
             recipe_overrides: overrides,
             unlocked_alts: alts,
             include_sam: false,
@@ -865,7 +967,7 @@ mod tests {
 
         let mut caps = HashMap::new();
         caps.insert("Desc_Wire_C".to_string(), 10.0_f32);
-        let capped = (caps, HashMap::new());
+        let capped = Limits { import_caps: caps, ..Limits::default() };
         let input = base_input(&demands, &external, &cuts, &overrides, &alts, &capped);
         let sol = solve(&gd, &input, &rarity_weights(&gd)).unwrap();
         let wire = sol.imported.get("Desc_Wire_C").copied().unwrap_or(0.0);
@@ -892,7 +994,7 @@ mod tests {
         let alts = HashSet::new();
         let mut caps = HashMap::new();
         caps.insert("Desc_Wire_C".to_string(), 5.0_f32);
-        let limits = (caps, HashMap::new());
+        let limits = Limits { import_caps: caps, ..Limits::default() };
         let input = base_input(&demands, &external, &cuts, &overrides, &alts, &limits);
         let sol = solve(&gd, &input, &rarity_weights(&gd)).unwrap();
         let wire = sol.imported.get("Desc_Wire_C").copied().unwrap_or(0.0);
@@ -930,7 +1032,7 @@ mod tests {
 
         let mut claimed = HashMap::new();
         claimed.insert("Desc_Stone_C".to_string(), 300.0_f32);
-        let limits = (HashMap::new(), claimed);
+        let limits = Limits { claimed, ..Limits::default() };
         let input = base_input(&demands, &external, &cuts, &overrides, &alts, &limits);
         let local = solve(&gd, &input, &rarity_weights(&gd)).unwrap();
         assert!(
@@ -979,5 +1081,123 @@ mod tests {
         let input = base_input(&demands, &external, &cuts, &overrides, &alts, &limits);
         let sol = solve(&gd, &input, &rarity_weights(&gd)).unwrap();
         assert!(wire_line(&sol), "10/min of real wire must be built: {:?}", sol.recipes);
+    }
+
+    #[test]
+    fn an_external_offer_bigger_than_the_chain_draws_is_headroom_not_surplus() {
+        // The share a mixed item's sources offer is measured from the
+        // previous refinement pass, so it can arrive above what this
+        // pass consumes. Absorbing it puts the difference in the sink —
+        // a BYPRODUCT → SINK node for an item the factory never had a
+        // surplus of, and supply standing above demand for it while the
+        // panel calls the whole figure "needed".
+        let gd = gd();
+        let mut demands = HashMap::new();
+        demands.insert("Desc_Cable_C".to_string(), 60.0);
+        let cuts = HashSet::new();
+        let overrides = HashMap::new();
+        let alts = HashSet::new();
+        let limits = no_limits();
+
+        // Cable @60 draws 120/min of Wire; the offer is four times that.
+        let mut generous = HashMap::new();
+        generous.insert("Desc_Wire_C".to_string(), 500.0);
+        let input = base_input(&demands, &generous, &cuts, &overrides, &alts, &limits);
+        let sol = solve(&gd, &input, &rarity_weights(&gd)).unwrap();
+        // Nothing sunk anywhere, not just no Wire sunk. Supply the
+        // balance has to absorb leaves through whichever item is
+        // cheapest to dump, and converting spare Wire into Cable and
+        // sinking that beats sinking the Wire itself — so an assertion
+        // naming only Wire passes while the surplus sits one step down
+        // the chain.
+        assert!(
+            sol.surplus.is_empty(),
+            "a plan drawing only what it needs sinks nothing: {:?}",
+            sol.surplus
+        );
+        let drawn = sol.imported.get("Desc_Wire_C").copied().unwrap_or(0.0);
+        assert!((drawn - 120.0).abs() < 0.5, "draw only what the chain eats, got {drawn}");
+
+        // The control: an offer under the draw is taken in full, and
+        // the local line covers the remainder — so the assertions above
+        // are measuring the draw and not an empty map.
+        let mut short = HashMap::new();
+        short.insert("Desc_Wire_C".to_string(), 50.0);
+        let input = base_input(&demands, &short, &cuts, &overrides, &alts, &limits);
+        let sol = solve(&gd, &input, &rarity_weights(&gd)).unwrap();
+        let drawn = sol.imported.get("Desc_Wire_C").copied().unwrap_or(0.0);
+        assert!((drawn - 50.0).abs() < 0.5, "the whole offer is taken, got {drawn}");
+        assert!(sol.surplus.is_empty(), "{:?}", sol.surplus);
+        assert!(
+            sol.recipes.iter().any(|(id, _)| {
+                gd.recipe(id)
+                    .and_then(|r| r.outputs.first())
+                    .map(|o| o.item_id == "Desc_Wire_C")
+                    .unwrap_or(false)
+            }),
+            "the local line builds the other 70: {:?}",
+            sol.recipes
+        );
+    }
+
+    #[test]
+    fn a_declared_local_build_rate_bounds_every_recipe_that_makes_the_item() {
+        // The cap is per item and an item can have several producers, so
+        // the bound has to sit on their combined output. Cable has a
+        // standard recipe and the Coated alt; capping Cable at 20 must
+        // hold whichever mix the optimizer reaches for.
+        let gd = gd();
+        let mut demands = HashMap::new();
+        demands.insert("Desc_Cable_C".to_string(), 60.0);
+        let external = HashMap::new();
+        let cuts = HashSet::new();
+        let overrides = HashMap::new();
+        let mut alts = HashSet::new();
+        alts.insert("Recipe_Alternate_Cable_1_C".to_string());
+        alts.insert("Recipe_Alternate_Cable_2_C".to_string());
+
+        let cable_made = |sol: &PlanSolution| -> f64 {
+            sol.recipes
+                .iter()
+                .filter_map(|(id, runs)| {
+                    let r = gd.recipe(id)?;
+                    let primary = r.outputs.first()?;
+                    (primary.item_id == "Desc_Cable_C").then(|| primary.per_minute as f64 * runs)
+                })
+                .sum()
+        };
+
+        // Uncapped, the whole 60/min is built here — the control that
+        // says the assertion below is reading the bound and not an
+        // unrelated reason to build less.
+        let free = no_limits();
+        let input = base_input(&demands, &external, &cuts, &overrides, &alts, &free);
+        let sol = solve(&gd, &input, &rarity_weights(&gd)).unwrap();
+        assert!((cable_made(&sol) - 60.0).abs() < 0.5, "got {}", cable_made(&sol));
+        assert!(sol.over_local_cap.is_empty(), "{:?}", sol.over_local_cap);
+
+        // Capped at 20 with 40/min arriving from elsewhere. Cost alone
+        // would settle here too — free supply beats building — so this
+        // block pins that the bound does not fight the ordinary answer
+        // or invent a breach where there is none. The block below is
+        // what proves the bound binds.
+        let mut caps = HashMap::new();
+        caps.insert("Desc_Cable_C".to_string(), 20.0);
+        let mut supplied = HashMap::new();
+        supplied.insert("Desc_Cable_C".to_string(), 40.0);
+        let limits = Limits { local_caps: caps.clone(), ..Limits::default() };
+        let input = base_input(&demands, &supplied, &cuts, &overrides, &alts, &limits);
+        let sol = solve(&gd, &input, &rarity_weights(&gd)).unwrap();
+        assert!((cable_made(&sol) - 20.0).abs() < 0.5, "bound kept, got {}", cable_made(&sol));
+        assert!(sol.over_local_cap.is_empty(), "nothing breached: {:?}", sol.over_local_cap);
+
+        // With nothing arriving, demand still has to be met — the bound
+        // is priced, not enforced, so the plan renders and says by how
+        // much it had to be broken.
+        let input = base_input(&demands, &external, &cuts, &overrides, &alts, &limits);
+        let sol = solve(&gd, &input, &rarity_weights(&gd)).unwrap();
+        assert!((cable_made(&sol) - 60.0).abs() < 0.5, "got {}", cable_made(&sol));
+        let over = sol.over_local_cap.get("Desc_Cable_C").copied().unwrap_or(0.0);
+        assert!((over - 40.0).abs() < 0.5, "20 allowed against 60 built, got {over}");
     }
 }

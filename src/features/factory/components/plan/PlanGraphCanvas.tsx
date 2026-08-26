@@ -11,6 +11,7 @@ import {
   useNodesInitialized,
   useNodesState,
   useReactFlow,
+  useViewport,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 // dagre ships as CJS — `import * as` keeps the namespace shape stable
@@ -35,6 +36,7 @@ import type {
 import type { FilterOption } from "@/shared/ui/FilterSelect";
 import type { Recipe } from "@/features/library/types";
 
+import { altRawIntroductionsByNode, type AltRawIntroduction } from "./altRawIntroductions";
 import {
   ByproductNodeCard,
   ImportNodeCard,
@@ -79,6 +81,9 @@ type PlanFlowData = {
   planNode: PlanNode;
   emphasis: PlanEmphasis;
   canvas: PlanGraphCanvasProps;
+  /** This node's own entry from `altRawIntroductionsByNode`, looked up
+   * once per graph rather than per card — see that function's comment. */
+  altIntro: AltRawIntroduction | undefined;
 } & Record<string, unknown>;
 
 type PlanFlowNode = Node<PlanFlowData, "plan">;
@@ -93,14 +98,51 @@ const EMPHASIS_CLASS: Record<PlanEmphasis, string> = {
 };
 
 function PlanFlowNodeComponent({ data }: { data: PlanFlowData }) {
+  // No `useViewport()` here — xyflow re-renders every node component
+  // instantiated from a hook that reads live pan/zoom state on every
+  // frame of a drag or wheel gesture. Only "import instead"'s hit area
+  // needs the live zoom, so that subscription lives in its own tiny
+  // child (`ImportInsteadHitOverlay`) instead, keeping the blast
+  // radius of a pan/zoom frame to one div per recipe node.
   const card = renderPlanCard(data);
   return (
     <div className={`transition-opacity ${EMPHASIS_CLASS[data.emphasis]}`}>{card}</div>
   );
 }
 
+/** The zoom-compensated invisible hit area behind "import instead" —
+ * split out from the recipe card so only this leaf re-renders on
+ * pan/zoom, not the whole card. See `RecipeStepNodeProps.hitOverlay`. */
+export function ImportInsteadHitOverlay() {
+  const { zoom } = useViewport();
+  // "import instead" is a link's worth of text, and at fit-view zoom
+  // that measured 46×9 CSS px — well under WCAG 2.5.8's 24×24 minimum,
+  // with a miss reading as silence (nothing moves either way). A
+  // counter-scale on the button itself would fix the hit box but
+  // paint the enlarged text straight over its neighbours — transform
+  // is a paint-time operation, so the layout underneath stays sized
+  // to the original box regardless. This instead sizes an invisible,
+  // absolutely-positioned overlay to `24px / zoom`: out of flow, so
+  // it costs no layout and can't overlap anything on its own, growing
+  // toward 24 CSS px on screen as the ambient canvas transform shrinks
+  // it back down. `PlanNodes.tsx`'s offer block clips this with
+  // `overflow-hidden`, which is what stops it reaching a neighbouring
+  // control at low zoom — but also caps it below 24 px there, since
+  // the block itself is smaller than that at the zooms where the
+  // overlay would otherwise need to grow past it. A target that stays
+  // out of a neighbour's way wins over one that always hits 24 px.
+  const hitAreaPx = zoom > 0 ? 24 / zoom : 24;
+  return (
+    <span
+      aria-hidden="true"
+      className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+      style={{ width: hitAreaPx, height: hitAreaPx }}
+    />
+  );
+}
+
 function renderPlanCard(data: PlanFlowData) {
-  const { planNode, canvas } = data;
+  const { planNode, canvas, altIntro } = data;
   switch (planNode.kind) {
     case "recipe": {
       const recipes = canvas.recipesByOutput.get(planNode.itemId) ?? [];
@@ -131,13 +173,23 @@ function renderPlanCard(data: PlanFlowData) {
       const existingProducer = canvas.graph.existingProducers.find(
         (p) => p.nodeKey === planNode.nodeKey,
       );
+      const standardRecipeId = canvas.recipesByOutput
+        .get(planNode.itemId)
+        ?.find((r) => !r.isAlt)?.id;
       return (
         <RecipeStepNodeCard
           node={planNode}
           recipeOptions={options}
           exportIpm={canvas.exportByItem.get(planNode.itemId) ?? null}
+          hitOverlay={<ImportInsteadHitOverlay />}
           uncollected={activeUncollected}
           existingProducer={existingProducer}
+          // The optimizer picks recipes on their merits alone — this
+          // never feeds back into that choice, it only names the
+          // raw-claim trade an alt made so a manual switch is informed
+          // rather than a surprise miner.
+          unclaimedRawNames={altIntro?.unclaimedRawNames ?? []}
+          standardRecipeId={standardRecipeId}
           importPending={canvas.importPendingItemIds?.has(planNode.itemId) ?? false}
           onSwapRecipe={canvas.onSwapRecipe}
           onOpenSources={canvas.onOpenSources}
@@ -244,6 +296,11 @@ function CanvasInner(props: PlanGraphCanvasProps) {
     [layout],
   );
   const computedLayout = useMemo(() => autoLayout(graph), [graph]);
+  // Walks the whole graph once per solve rather than once per recipe
+  // card — see `altRawIntroductionsByNode`'s own comment. Node identity
+  // is stable across a pan/zoom frame, so this doesn't recompute on
+  // those; only a new graph does.
+  const altIntroByNode = useMemo(() => altRawIntroductionsByNode(graph), [graph]);
 
   // The hook's callbacks are useCallback-stable, so building node data
   // straight from props doesn't churn identities — and source/option
@@ -264,10 +321,10 @@ function CanvasInner(props: PlanGraphCanvasProps) {
           type: "plan" as const,
           position: savedLayout.get(n.nodeKey) ?? computedLayout.get(n.nodeKey) ?? { x: 0, y: 0 },
           width: PLAN_NODE_WIDTH,
-          data: { planNode: n, emphasis, canvas: props },
+          data: { planNode: n, emphasis, canvas: props, altIntro: altIntroByNode.get(n.nodeKey) },
         };
       }),
-    [graph, savedLayout, computedLayout, props, selectedKey, neighbours],
+    [graph, savedLayout, computedLayout, props, selectedKey, neighbours, altIntroByNode],
   );
 
   // Animating 50+ edges visibly hurts pan/zoom framerate; cap it.

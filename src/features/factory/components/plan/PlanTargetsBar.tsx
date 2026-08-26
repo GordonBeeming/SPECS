@@ -3,11 +3,12 @@ import { Check, Plus, Share2, X } from "lucide-react";
 
 import { FilterSelect } from "@/shared/ui/FilterSelect";
 import { Icon } from "@/shared/ui/Icon";
-import { buildTargetOptions } from "@/features/planner/options";
+import { buildRecipesByOutput, buildTargetOptions } from "@/features/planner/options";
 import type { PlanTargetSpec } from "@/features/planner/types";
 import { useItemTiers } from "@/features/planner/hooks/useItemTiers";
-import { useItems } from "@/features/library/hooks/useLibrary";
+import { useItems, useRecipes } from "@/features/library/hooks/useLibrary";
 import { useCurrentPlaythrough } from "@/features/playthrough/hooks/usePlaythroughs";
+import { defaultTargetIpm } from "./defaultRate";
 import { RateInput } from "./RateInput";
 
 export interface PlanTargetsBarProps {
@@ -28,6 +29,7 @@ export function PlanTargetsBar({
   onSetTargetIpm,
 }: PlanTargetsBarProps) {
   const items = useItems();
+  const recipes = useRecipes();
   const itemTiers = useItemTiers();
   const playthrough = useCurrentPlaythrough();
   const [adding, setAdding] = useState(false);
@@ -43,6 +45,10 @@ export function PlanTargetsBar({
   const targetOptions = useMemo(
     () => buildTargetOptions(items.data, itemTiers.data, playthrough.data?.currentTier),
     [items.data, itemTiers.data, playthrough.data?.currentTier],
+  );
+  const recipesByOutput = useMemo(
+    () => buildRecipesByOutput(recipes.data, playthrough.data?.currentTier),
+    [recipes.data, playthrough.data?.currentTier],
   );
   const available = useMemo(() => {
     const used = new Set(targets.map((t) => t.itemId));
@@ -175,6 +181,7 @@ export function PlanTargetsBar({
               onChange={(next) => {
                 if (next) {
                   setPendingItemId(next);
+                  setPendingIpm(defaultTargetIpm(next, recipesByOutput));
                 } else {
                   setAdding(false);
                 }

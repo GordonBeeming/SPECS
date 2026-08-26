@@ -1043,6 +1043,8 @@ fn warning_subject(w: &super::dto::PlanWarning) -> (&'static str, &str) {
         W::RawShort { item_id, .. } => ("rawShort", item_id),
         W::ImportUnsourced { item_id, .. } => ("importUnsourced", item_id),
         W::ImportShort { item_id, .. } => ("importShort", item_id),
+        W::LocalCapExceeded { item_id, .. } => ("localCapExceeded", item_id),
+        W::ExportOverTarget { item_id, .. } => ("exportOverTarget", item_id),
         W::FluidSurplus { item_id, .. } => ("fluidSurplus", item_id),
         W::OptimizerFellBack { .. } => ("optimizerFellBack", ""),
         W::AboveTier { .. } => ("aboveTier", ""),
@@ -1060,6 +1062,8 @@ fn warning_severity(w: &super::dto::PlanWarning) -> f32 {
         W::RawShort { demand_ipm, claimed_ipm, .. } => demand_ipm - claimed_ipm,
         W::ImportUnsourced { ipm, .. } => *ipm,
         W::ImportShort { gap_ipm, .. } => *gap_ipm,
+        W::LocalCapExceeded { cap_ipm, needed_ipm, .. } => needed_ipm - cap_ipm,
+        W::ExportOverTarget { export_ipm, produced_ipm, .. } => export_ipm - produced_ipm,
         W::FluidSurplus { ipm, .. } => *ipm,
         W::AboveTier { required_tier, .. } => *required_tier as f32,
         // Neither carries a magnitude: present or absent is the whole
@@ -3812,5 +3816,148 @@ mod tests {
         assert!(shut.remaining_ipm.abs() < 1e-3, "nothing on offer yet");
         assert!((open.remaining_ipm - 5.0).abs() < 1e-3, "5/min already on offer");
         assert!(shut.has_target && open.has_target);
+    }
+
+    #[test]
+    fn a_plan_that_exports_more_than_it_makes_warns_when_it_saves() {
+        // The export field takes any number and the plan saves, which is
+        // deliberate — declaring the slice first and raising the rate
+        // after is a normal way to work. What was missing is being told:
+        // the only thing that caught it was a validation run, so a
+        // factory could look finished while its links came up short.
+        let db = Arc::new(open_test_db());
+        let gd = GameData::from_bundled().unwrap();
+        insert_test_factory(&db, "fac-wire", "Wire farm");
+        let wire = |ipm: f32, export: f32| {
+            vec![PlanTargetSpec {
+                item_id: "Desc_Wire_C".into(),
+                ipm,
+                export_ipm: Some(export),
+            }]
+        };
+
+        let over =
+            plan_save_impl(&db, &gd, save_input("fac-wire", wire(10.0, 30.0), vec![]), NOW).unwrap();
+        let findings: Vec<&crate::features::planner::dto::PlanWarning> = over
+            .graph
+            .warnings
+            .iter()
+            .filter(|w| {
+                matches!(w, crate::features::planner::dto::PlanWarning::ExportOverTarget { .. })
+            })
+            .collect();
+        assert_eq!(findings.len(), 1, "one finding for the one target: {:?}", over.graph.warnings);
+        let crate::features::planner::dto::PlanWarning::ExportOverTarget {
+            export_ipm,
+            produced_ipm,
+            ..
+        } = findings[0]
+        else {
+            unreachable!("filtered on the variant");
+        };
+        assert!((export_ipm - 30.0).abs() < 1e-3, "got {export_ipm}");
+        assert!((produced_ipm - 10.0).abs() < 1e-3, "got {produced_ipm}");
+
+        // Raising the rate to cover the slice is what clears it, and
+        // the same save has to stop reporting it — otherwise the banner
+        // is measuring nothing either way.
+        let raised =
+            plan_save_impl(&db, &gd, save_input("fac-wire", wire(30.0, 30.0), vec![]), NOW).unwrap();
+        assert!(
+            !raised.graph.warnings.iter().any(|w| matches!(
+                w,
+                crate::features::planner::dto::PlanWarning::ExportOverTarget { .. }
+            )),
+            "{:?}",
+            raised.graph.warnings
+        );
+    }
+
+    #[test]
+    fn a_cap_raised_past_the_producers_spare_reads_short_until_the_producer_is_raised() {
+        // The natural way to move production to the right factory is to
+        // raise the source cap, and the consumer re-plans around it
+        // immediately. Nothing said the link it saved drew more than the
+        // producer covers — only a validation run found it, by which
+        // point the consumer looked finished.
+        let db = Arc::new(open_test_db());
+        let gd = GameData::from_bundled().unwrap();
+        insert_test_factory(&db, "fac-wire", "Wire farm");
+        insert_test_factory(&db, "fac-cables", "Cables v1");
+        // The farm makes 150/min of Wire and opens 30 of it for export.
+        plan_save_impl(
+            &db,
+            &gd,
+            save_input(
+                "fac-wire",
+                vec![PlanTargetSpec {
+                    item_id: "Desc_Wire_C".into(),
+                    ipm: 150.0,
+                    export_ipm: Some(30.0),
+                }],
+                vec![],
+            ),
+            NOW,
+        )
+        .unwrap();
+        // Cable @60 draws 120 Wire. The cap asks the farm for 90 of it.
+        let cables_drawing = |cap: f32| {
+            vec![
+                PlanImportSpec {
+                    item_id: "Desc_Wire_C".into(),
+                    source_factory_id: Some("fac-cables".into()),
+                    ipm_cap: None,
+                },
+                PlanImportSpec {
+                    item_id: "Desc_Wire_C".into(),
+                    source_factory_id: Some("fac-wire".into()),
+                    ipm_cap: Some(cap),
+                },
+            ]
+        };
+        let short =
+            plan_save_impl(&db, &gd, save_input("fac-cables", cable_target(), cables_drawing(90.0)), NOW)
+                .unwrap();
+        let gaps: Vec<f32> = short
+            .graph
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                crate::features::planner::dto::PlanWarning::ImportShort { item_id, gap_ipm, .. }
+                    if item_id == "Desc_Wire_C" =>
+                {
+                    Some(*gap_ipm)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gaps.len(), 1, "one finding for the one link: {:?}", short.graph.warnings);
+        assert!((gaps[0] - 60.0).abs() < 0.5, "90 drawn against 30 offered, got {}", gaps[0]);
+
+        // The remedy the panel offers: raise the producer's target for
+        // the beneficiary, then the consumer's own plan reads clean.
+        let raised = raise_export_target_impl(
+            &db,
+            &gd,
+            "fac-wire",
+            "Desc_Wire_C",
+            90.0,
+            Some("fac-cables"),
+            NOW,
+        )
+        .unwrap();
+        assert!((raised.new_export_ipm - 90.0).abs() < 1e-3, "got {}", raised.new_export_ipm);
+        let covered =
+            plan_save_impl(&db, &gd, save_input("fac-cables", cable_target(), cables_drawing(90.0)), NOW)
+                .unwrap();
+        assert!(
+            !covered.graph.warnings.iter().any(|w| matches!(
+                w,
+                crate::features::planner::dto::PlanWarning::ImportShort { item_id, .. }
+                    if item_id == "Desc_Wire_C"
+            )),
+            "{:?}",
+            covered.graph.warnings
+        );
     }
 }

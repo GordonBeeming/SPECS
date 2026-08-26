@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Handle, Position } from "@xyflow/react";
 import {
   CircleAlert,
@@ -75,6 +76,12 @@ export interface RecipeStepNodeProps {
   recipeOptions: FilterOption[];
   /** The target's current export slice (null/undefined = none). */
   exportIpm: number | null;
+  /** The invisible, zoom-compensated hit area for "import instead" —
+   * rendered by the canvas, not computed here. Only the canvas
+   * subscribes to the pane's live zoom (xyflow's `useViewport`), which
+   * fires on every pan/zoom frame; keeping that subscription out of
+   * this card is what stops every card re-rendering on every frame. */
+  hitOverlay?: ReactNode;
   /** True when this node's *active* recipe is a tier-reachable alt the
    * playthrough hasn't scanned yet — the same fact the recipe picker
    * already flags per option, read for the recipe actually in use. */
@@ -83,6 +90,13 @@ export interface RecipeStepNodeProps {
    * exists — absent means nothing to suggest, not "nobody else makes
    * this" (the check isn't run everywhere a graph is read). */
   existingProducer?: ExistingProducer;
+  /** Raw resources this step's active alt reaches that the factory
+   * hasn't claimed a node for — empty on a standard-recipe step, or
+   * an alt whose chain stays inside what's already claimed. */
+  unclaimedRawNames: string[];
+  /** This item's standard (non-alt) recipe id, when one exists — the
+   * target of the "Switch to base recipe" action below. */
+  standardRecipeId?: string;
   /** True while this item's import is being set up — the producer's
    * export slice is a server round-trip, and a button that sits there
    * looking unclicked is the whole complaint the offer was meant to
@@ -109,8 +123,11 @@ export function RecipeStepNodeCard({
   node,
   recipeOptions,
   exportIpm,
+  hitOverlay,
   uncollected,
   existingProducer,
+  unclaimedRawNames,
+  standardRecipeId,
   importPending,
   onSwapRecipe,
   onOpenSources,
@@ -187,7 +204,13 @@ export function RecipeStepNodeCard({
           copy, rather than waiting for Sources to be asked — the
           default outcome without this is rebuilding, every time. */}
       {!node.isTarget && topSource && offerPlan && (
-        <div className="mt-2 rounded border border-accent/40 bg-accent/10">
+        // overflow-hidden bounds the invisible hit area below to this
+        // block's own box. At low zoom that area grows well past the
+        // button's own footprint (see `hitOverlay`'s own comment), and
+        // without a clip it can reach past this block into the
+        // "Switch to base recipe" callout beneath it, silently
+        // hijacking a click meant for that button instead.
+        <div className="mt-2 overflow-hidden rounded border border-accent/40 bg-accent/10">
           <div className="flex items-start gap-1.5 px-2 py-1.5 text-fg-muted">
             {importPending ? (
               <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-accent" />
@@ -201,9 +224,10 @@ export function RecipeStepNodeCard({
                 type="button"
                 disabled={importPending}
                 onClick={() => onImportFromProducer(node.itemId, topSource, node.outputIpm)}
-                className="font-medium text-accent hover:underline disabled:opacity-50"
+                className="relative inline-block font-medium text-accent hover:underline disabled:opacity-50"
               >
                 import instead
+                {hitOverlay}
               </button>
             </span>
           </div>
@@ -229,6 +253,32 @@ export function RecipeStepNodeCard({
               </span>
             </div>
           )}
+        </div>
+      )}
+
+      {/* The optimizer picks recipes on their merits — this never
+          feeds back into that choice, it only names the trade so
+          switching is an informed pick rather than a surprise miner
+          and belt for a resource this factory has nothing else to do
+          with. */}
+      {unclaimedRawNames.length > 0 && (
+        <div className="mt-2 flex items-start gap-1.5 rounded border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11px] text-fg-muted">
+          <TriangleAlert className="mt-0.5 h-3 w-3 shrink-0 text-warning" />
+          <span className="min-w-0">
+            This recipe needs {unclaimedRawNames.join(", ")}, which you don't claim here.
+            {standardRecipeId && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  onClick={() => onSwapRecipe(node.itemId, standardRecipeId)}
+                  className="font-medium text-warning hover:underline"
+                >
+                  Switch to base recipe
+                </button>
+              </>
+            )}
+          </span>
         </div>
       )}
 

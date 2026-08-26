@@ -3,7 +3,6 @@ import {
   CircleAlert,
   Factory as FactoryGlyph,
   Pencil,
-  Trash2,
   TrendingDown,
   TrendingUp,
   TriangleAlert,
@@ -11,6 +10,7 @@ import {
 } from "lucide-react";
 import { Icon } from "@/shared/ui/Icon";
 import { useNavStore } from "@/shared/nav-store";
+import { ConfirmDeleteButton } from "@/shared/ui/ConfirmDeleteButton";
 import { AddPowerGenForm } from "./AddPowerGenForm";
 import { EditPowerGenModal } from "./EditPowerGenModal";
 import { useAllPowerBalances, useAllPowerGens } from "../hooks/usePower";
@@ -389,26 +389,11 @@ function PowerFactoryPanel({ factoryId }: { factoryId: string }) {
   const playthrough = useCurrentPlaythrough();
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<PowerGen | null>(null);
-  // Tauri 2's webview suppresses window.confirm()/alert() — using
-  // the browser dialog meant clicking Trash silently did nothing.
-  // Two-click confirm instead: first click arms the row, second
-  // fires the mutation. Auto-disarms after 3 s so a stale primed
-  // row can't accidentally delete on the next click.
-  const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
-  // Per-row delete error string. Tauri 2 also suppresses window.alert()
-  // so surfacing mutation errors via alert() is invisible — render them
-  // inline on the row instead.
-  // Per-group failure text. Tauri 2 also suppresses window.alert(), so
-  // a mutation error surfaced that way is invisible — render it on the
-  // row instead. Carries the whole sentence, since delete and merge
-  // fail for different reasons.
+  // Per-group delete/merge failure text. Tauri 2 suppresses
+  // window.alert(), so a mutation error surfaced that way is invisible
+  // — render it on the row instead. Carries the whole sentence, since
+  // delete and merge fail for different reasons.
   const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null);
-  const armForDelete = (id: string) => {
-    setArmedDeleteId(id);
-    window.setTimeout(() => {
-      setArmedDeleteId((cur) => (cur === id ? null : cur));
-    }, 3000);
-  };
 
   // Merges a duplicate group into its first row: raise that row's
   // count to the group's total and fold in every note, then delete the
@@ -630,43 +615,26 @@ function PowerFactoryPanel({ factoryId }: { factoryId: string }) {
                               <Pencil className="h-3.5 w-3.5" />
                             </button>
                           )}
-                          {armedDeleteId === groupId ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRowError(null);
-                                for (const r of group.rows) {
-                                  remove.mutate(r.id, {
-                                    onError: (err) => {
-                                      console.error("remove power_gen failed", err);
-                                      setRowError({
-                                        id: groupId,
-                                        message: `Delete failed: ${
-                                          err instanceof Error ? err.message : String(err)
-                                        }`,
-                                      });
-                                    },
-                                  });
-                                }
-                                setArmedDeleteId(null);
-                              }}
-                              aria-label="Click to confirm delete"
-                              className="inline-flex items-center gap-1 rounded-md bg-danger px-2 py-1 text-xs font-medium text-white hover:opacity-90"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Confirm
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => armForDelete(groupId)}
-                              aria-label="Remove generator"
-                              title="Click to delete (confirms next click)"
-                              className="rounded-md p-1.5 text-fg-muted hover:bg-danger/20 hover:text-danger"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
+                          <ConfirmDeleteButton
+                            label="Remove generator"
+                            disabled={remove.isPending}
+                            onConfirm={() => {
+                              setRowError(null);
+                              for (const r of group.rows) {
+                                remove.mutate(r.id, {
+                                  onError: (err) => {
+                                    console.error("remove power_gen failed", err);
+                                    setRowError({
+                                      id: groupId,
+                                      message: `Delete failed: ${
+                                        err instanceof Error ? err.message : String(err)
+                                      }`,
+                                    });
+                                  },
+                                });
+                              }
+                            }}
+                          />
                         </div>
                         {rowError?.id === groupId && (
                           <div
@@ -734,7 +702,7 @@ function PowerFactoryPanel({ factoryId }: { factoryId: string }) {
           Plutonium Fuel Rod) show alongside what it consumes, the same
           shape as fuel demand — so the waste path is something this
           screen states rather than something a human has to track
-          beside it (#94). Empty for every non-nuclear generator. */}
+          beside it. Empty for every non-nuclear generator. */}
       {balance.data && balance.data.byproductFlows && balance.data.byproductFlows.length > 0 && (
         <Card>
           <h2 className="text-sm font-semibold text-fg-muted uppercase tracking-wide">

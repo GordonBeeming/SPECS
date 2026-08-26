@@ -65,6 +65,9 @@ const recipeCardProps = {
   recipeOptions: [],
   exportIpm: null as number | null,
   uncollected: false,
+  // Empty = the neutral case: no unclaimed-raw-resource notice,
+  // matching how every other test in this file already renders.
+  unclaimedRawNames: [] as string[],
   onSwapRecipe: vi.fn(),
   onOpenSources: vi.fn(),
   onStartExport: vi.fn(),
@@ -272,6 +275,74 @@ describe("RecipeStepNodeCard", () => {
     expect(screen.getByText("import instead")).toBeDisabled();
   });
 
+  // The zoom-driven sizing formula lives in `ImportInsteadHitOverlay`
+  // in PlanGraphCanvas.tsx, the only component subscribed to the live
+  // pan/zoom, and is covered there. What belongs to this card is the
+  // clip that keeps that overlay off its neighbours.
+  it("clips the hit area to the offer block, so it can never reach the sibling switch-recipe control", () => {
+    // Measured in the running app: at fit-view zoom the
+    // overlay grows past the offer block and into the "Switch to base
+    // recipe" callout beneath it, silently hijacking that click. jsdom
+    // never lays out real pixels, so this can't re-measure the gap —
+    // it proves the structural guarantee instead: the overlay's own
+    // clip container (`overflow-hidden` on the offer block) never
+    // contains the sibling control, which holds at every zoom by
+    // construction rather than by a pixel budget tuned to one.
+    render(
+      <RecipeStepNodeCard
+        node={{ ...recipeNode, isTarget: false, targetIpm: null, isAlt: true }}
+        {...recipeCardProps}
+        unclaimedRawNames={["Raw Quartz"]}
+        standardRecipeId="Recipe_Concrete_C"
+        hitOverlay={<span aria-hidden="true" style={{ width: 120, height: 120 }} />}
+        existingProducer={{
+          nodeKey: "recipe:Desc_Cable_C",
+          itemId: "Desc_Cable_C",
+          itemName: "Cable",
+          localIpm: 60,
+          sources: [openSource],
+        }}
+      />,
+    );
+    const overlay = screen
+      .getByText("import instead")
+      .querySelector('span[aria-hidden="true"]') as HTMLElement;
+    const switchButton = screen.getByRole("button", { name: "Switch to base recipe" });
+    const clipAncestor = overlay.closest(".overflow-hidden");
+    expect(clipAncestor).not.toBeNull();
+    expect(clipAncestor?.contains(switchButton)).toBe(false);
+  });
+
+  it("renders the hit overlay inside the button without adding any sizing of the button's own", () => {
+    // The button never computes or carries a size itself — everything
+    // that grows with zoom lives on the supplied overlay, which is
+    // positioned absolutely (out of flow) so it can't push or paint
+    // over the button's own neighbours regardless of how large it gets.
+    render(
+      <RecipeStepNodeCard
+        node={{ ...recipeNode, isTarget: false, targetIpm: null }}
+        {...recipeCardProps}
+        hitOverlay={<span aria-hidden="true" className="absolute" style={{ width: 120, height: 120 }} />}
+        existingProducer={{
+          nodeKey: "recipe:Desc_Cable_C",
+          itemId: "Desc_Cable_C",
+          itemName: "Cable",
+          localIpm: 60,
+          sources: [openSource],
+        }}
+      />,
+    );
+    const button = screen.getByText("import instead");
+    const overlay = button.querySelector('span[aria-hidden="true"]') as HTMLElement;
+    // Positive control: the overlay is what carries the oversized,
+    // out-of-flow box.
+    expect(overlay.style.width).toBe("120px");
+    expect(overlay.className.split(" ")).toContain("absolute");
+    // The button itself carries none of it.
+    expect(button.style.width).toBe("");
+    expect(button.style.transform).toBe("");
+  });
+
   it("doesn't offer an existing-producer import for a target — the target is the product", () => {
     render(
       <RecipeStepNodeCard
@@ -358,6 +429,38 @@ describe("RecipeStepNodeCard", () => {
     await user.click(screen.getByRole("combobox"));
     await user.click(await screen.findByRole("option", { name: /Insulated Cable/ }));
     expect(onSwap).toHaveBeenCalledWith("Desc_Cable_C", "Recipe_Alternate_Cable_C");
+  });
+
+  it("names an unclaimed raw resource an alt's chain reaches, and offers the base recipe", async () => {
+    // The reported case: Alternate: Fine Concrete pulled in Raw
+    // Quartz for a factory with none claimed, to save a modest
+    // amount of Limestone.
+    const user = userEvent.setup();
+    const onSwap = vi.fn();
+    render(
+      <RecipeStepNodeCard
+        node={{ ...recipeNode, isTarget: false, targetIpm: null, isAlt: true }}
+        {...recipeCardProps}
+        unclaimedRawNames={["Raw Quartz"]}
+        standardRecipeId="Recipe_Concrete_C"
+        onSwapRecipe={onSwap}
+      />,
+    );
+    expect(screen.getByText(/needs Raw Quartz, which you don't claim here/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Switch to base recipe" }));
+    expect(onSwap).toHaveBeenCalledWith("Desc_Cable_C", "Recipe_Concrete_C");
+  });
+
+  it("says nothing when the step's chain stays inside claimed resources", () => {
+    // Positive control for the test above: same alt, nothing unclaimed.
+    render(
+      <RecipeStepNodeCard
+        node={{ ...recipeNode, isTarget: false, targetIpm: null, isAlt: true }}
+        {...recipeCardProps}
+        unclaimedRawNames={[]}
+      />,
+    );
+    expect(screen.queryByText(/which you don't claim here/)).not.toBeInTheDocument();
   });
 });
 

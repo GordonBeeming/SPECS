@@ -215,7 +215,7 @@ export function nodeMarkerText(
   const factoryLabel = node.claim.factoryId
     ? factoryNameById.get(node.claim.factoryId) ?? "unknown factory"
     : "no factory yet";
-  const label = `${base} · ${node.itemsPerMinute.toFixed(0)} ipm · ${coords} · feeds ${factoryLabel}`;
+  const label = `${base} · ${num(node.itemsPerMinute)} ipm · ${coords} · feeds ${factoryLabel}`;
   return { label, title: `${label} · click to edit or drag onto a factory to rebind` };
 }
 
@@ -337,6 +337,36 @@ const DEFAULT_SCALE = 0.6;
 function coverFitScale(width: number, height: number): number {
   const cover = Math.max(width / MAP_W, height / MAP_H);
   return Math.min(Math.max(cover, 0.4), 6); // matches TransformWrapper's own min/maxScale
+}
+
+/**
+ * A restored pan/zoom transform, pulled back onto the map wherever it
+ * would leave bare canvas showing at the *current* container size — a
+ * saved view carries no guarantee about the window it's being restored
+ * into. The scale gets the same `coverFitScale` floor the fresh-load
+ * path already enforces; the position then gets clamped to whatever
+ * that scale's content actually covers, via the same edge-clamp
+ * `centerPan` uses. The saved position still wins over any framing
+ * SPECS would pick on its own — this only pulls it back into bounds,
+ * never recentres it — and returns the untouched input when it was
+ * already in bounds, so a view that already covered the container is
+ * restored exactly as saved.
+ */
+export function clampRestoredTransform(
+  transform: { scale: number; x: number; y: number },
+  rect: { width: number; height: number },
+): { scale: number; x: number; y: number } {
+  const scale = Math.max(transform.scale, coverFitScale(rect.width, rect.height));
+  const clampAxis = (pos: number, viewport: number, content: number): number => {
+    // A map smaller than the viewport can't cover it at all — centring
+    // the leftover margin is the least-bad framing, matching centerPan.
+    if (content < viewport) return (viewport - content) / 2;
+    return Math.min(0, Math.max(viewport - content, pos));
+  };
+  const x = clampAxis(transform.x, rect.width, MAP_W * scale);
+  const y = clampAxis(transform.y, rect.height, MAP_H * scale);
+  if (scale === transform.scale && x === transform.x && y === transform.y) return transform;
+  return { scale, x, y };
 }
 
 /** Water is the one required resource with no nodes on the map at
@@ -680,13 +710,17 @@ export function MapView() {
   // it, the way `PlanGraphCanvas`'s `fitView` does) is the right model
   // here — unlike a plan graph, the map is meant to be panned, so it's
   // fine for the map to run past the container in one axis as long as
-  // neither axis leaves canvas showing. A ResizeObserver rather than a
-  // plain effect: the container can still be 0×0 on this component's
-  // first render (e.g. the playthrough query hasn't resolved yet, which
-  // renders the empty-state Card below instead of this one), the same
-  // measurement problem `useNodesInitialized` exists for over there.
+  // neither axis leaves canvas showing. A saved view gets the same
+  // cover-fit floor applied to it via `clampRestoredTransform`: it was
+  // only ever guaranteed to cover the container it was saved at, and a
+  // window resized (or a fresh session opened on a different display)
+  // since then can leave the very same bare canvas the fresh path
+  // exists to close. A ResizeObserver rather than a plain effect: the
+  // container can still be 0×0 on this component's first render (e.g.
+  // the playthrough query hasn't resolved yet, which renders the
+  // empty-state Card below instead of this one), the same measurement
+  // problem `useNodesInitialized` exists for over there.
   useEffect(() => {
-    if (initialTransform) return; // a saved view always wins
     const el = containerRef.current;
     if (!el) return;
     let applied = false;
@@ -695,7 +729,18 @@ export function MapView() {
       const { width, height } = entry.contentRect;
       if (width <= 0 || height <= 0) return;
       applied = true;
-      wrapRef.current?.setTransform(0, 0, coverFitScale(width, height), 0);
+      if (initialTransform) {
+        // A saved view still wins on position — this only pulls it back
+        // onto the map if it would otherwise expose canvas at *this*
+        // container's size, which the view it was saved at may not
+        // have been.
+        const clamped = clampRestoredTransform(initialTransform, { width, height });
+        if (clamped !== initialTransform) {
+          wrapRef.current?.setTransform(clamped.x, clamped.y, clamped.scale, 0);
+        }
+      } else {
+        wrapRef.current?.setTransform(0, 0, coverFitScale(width, height), 0);
+      }
       observer.disconnect();
     });
     observer.observe(el);
@@ -736,6 +781,23 @@ export function MapView() {
       return next;
     });
   };
+  // Deep-link: another slice can ask the map to isolate one resource on
+  // its next mount (a factory card's shortfall row, "show me where
+  // this is"). Read-and-cleared once on mount, into a ref rather than
+  // applied straight away — the isolate set is built once the item
+  // catalog and the playthrough id have both landed (see the effect
+  // below the playthrough-switch one), and a `take()` a later mount
+  // doesn't repeat must not linger waiting for either and reapply
+  // itself on some future render.
+  const takePendingMapResourceFilter = useNavStore((s) => s.takePendingMapResourceFilter);
+  const pendingResourceFilterRef = useRef<string | null>(null);
+  useEffect(() => {
+    pendingResourceFilterRef.current = takePendingMapResourceFilter();
+    // takePendingMapResourceFilter is a stable zustand action — depend
+    // on it and this fires again on every render, taking (and clearing)
+    // a legitimate intent this same mount already consumed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     // Nothing interactive renders before a playthrough is open (see
     // the early return below), so the only way this fires with a null
@@ -931,6 +993,44 @@ export function MapView() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playthroughId]);
+  // Applies a pending resource-filter intent (see the take-effect
+  // above), once the item catalog and the playthrough id have both
+  // landed. Declared *after* the playthrough-switch effect above on
+  // purpose: that effect resets `hiddenResources` from storage on
+  // every playthrough-id change, including the very first time it
+  // resolves from null — the same render this can also first run on.
+  // Effects fire in declaration order within a commit, and React
+  // applies queued state updates to `hiddenResources` in that same
+  // order, so running second means this is the one left standing
+  // rather than the one silently overwritten.
+  useEffect(() => {
+    const itemId = pendingResourceFilterRef.current;
+    // Hoisted once the guard passes, so every later use shares this one
+    // narrowed binding instead of re-reading `items.data` (typed
+    // `Item[] | undefined`) from the query result each time.
+    const catalog = items.data;
+    if (!itemId || !catalog || playthroughId === null) return;
+    pendingResourceFilterRef.current = null;
+    // Water is the exception the filter cannot serve: there are no
+    // water nodes to isolate down to, so filtering to it can only ever
+    // produce an empty map. The shortfall is answered by placing
+    // extractors, so arm that instead and leave the filter alone.
+    if (itemId === WATER_ITEM_ID) {
+      setPlacingWater(true);
+      return;
+    }
+    // Built from the full raw catalogue, not resourceTypes (below) —
+    // resourceTypes only lists ids that actually have a node placed on
+    // this map, and water has none at all (it's free-placed extractors,
+    // not ResourceNodeRow entries). Isolating to a resource resourceTypes
+    // has never heard of would otherwise find nothing to hide and leave
+    // the filter untouched, showing everything instead of nothing — the
+    // "go scan for it" blank map is the whole point of isolating a
+    // resource with no nodes on it yet.
+    setHiddenResources(
+      new Set(catalog.filter((i) => i.category === "raw" && i.id !== itemId).map((i) => i.id)),
+    );
+  }, [items.data, playthroughId]);
   // Right-click quick-create: where the popover renders (container-
   // relative screen px) and where the factory lands (map px).
   const [quickCreate, setQuickCreate] = useState<{
@@ -2155,20 +2255,6 @@ export function MapView() {
                     const { xPct, yPct } = worldToPct(g.worldX, g.worldY);
                     const pinX = xPct * MAP_W;
                     const pinY = yPct * MAP_H;
-                    const toggleLock = () => {
-                      setWaterGroup.mutate({
-                        id: g.id,
-                        worldX: g.worldX,
-                        worldY: g.worldY,
-                        count: g.count,
-                        clockPct: g.clockPct,
-                        count2: g.count2 ?? null,
-                        clock2Pct: g.clock2Pct ?? null,
-                        factoryId: g.factoryId ?? null,
-                        notes: g.notes ?? null,
-                        locked: !g.locked,
-                      });
-                    };
                     return (
                       <WaterExtractorPin
                         key={g.id}
@@ -2176,7 +2262,6 @@ export function MapView() {
                         x={pinX}
                         y={pinY}
                         selected={selectedWaterGroupId === g.id}
-                        onToggleLock={toggleLock}
                         onOpenEditor={() => {
                           setSelectedNodeId(null);
                           setSelectedFactoryId(null);
@@ -2353,6 +2438,8 @@ export function MapView() {
                 key={selectedWaterGroup.id}
                 group={selectedWaterGroup}
                 factories={factories.data ?? []}
+                shortOfResource={shortfalls.byItem.get(WATER_ITEM_ID)}
+                shortfallsPending={shortfalls.pending}
                 pumpIpm={waterPumpIpm.data ?? 0}
                 pending={
                   setWaterGroup.isPending ||
@@ -2368,7 +2455,16 @@ export function MapView() {
                       locked: selectedWaterGroup.locked,
                       ...patch,
                     },
-                    { onSuccess: () => setSelectedWaterGroupId(null) },
+                    {
+                      onSuccess: () => {
+                        setSelectedWaterGroupId(null);
+                        // The layer hides bound groups by default (same
+                        // rule as claimed nodes), so without this the
+                        // group just placed vanishes the instant its
+                        // card closes, with no cue it's still there.
+                        setShowWaterExtractors(true);
+                      },
+                    },
                   );
                 }}
                 onToggleLock={() => {
@@ -3442,9 +3538,11 @@ function NodePopover({
             {/* Same rate readout the Resources row editor's claim chip
                 carries (`ipmLabel`) — this card is meant to be the
                 secondary surface for the same decision, not a worse-
-                supported one. */}
+                supported one. Rounded to the same one-decimal precision
+                plans use (`num`), not a whole ipm — this card and the
+                marker it belongs to must not disagree with each other. */}
             {node.itemsPerMinute > 0 && (
-              <span className="font-medium text-fg">{Math.round(node.itemsPerMinute)} ipm</span>
+              <span className="font-medium text-fg">{num(node.itemsPerMinute)} ipm</span>
             )}
           </div>
           {/* Only a committed claim can have a finding — the sweep

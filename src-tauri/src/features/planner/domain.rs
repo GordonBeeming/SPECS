@@ -652,6 +652,27 @@ fn declared_import_caps(
     caps
 }
 
+/// How one item's draw from outside the factory splits across its
+/// import specs, and what part of it nothing is behind.
+struct ImportSplit {
+    allocations: Vec<ImportAllocation>,
+    /// Demand no spec took on at all.
+    unassigned_ipm: f32,
+    /// True when a spec with no source factory is in the list — "a
+    /// future factory", which is a legitimate saveable state.
+    has_unsourced_spec: bool,
+    /// Draw a source took on but cannot actually send: the part of its
+    /// allocation standing above the export slice its own plan offers.
+    ///
+    /// A declared cap is the user's number and still steers the solve,
+    /// so a cap raised past what the producer exports re-plans this
+    /// factory around supply that isn't there. The link it saves draws
+    /// more than the source covers, which is the same finding
+    /// validation's `LinkOverdraw` makes — measured here so the plan
+    /// screen says it without waiting to be validated.
+    undeliverable_ipm: f32,
+}
+
 /// Distribute one cut item's accumulated demand across its import
 /// specs in declared order. Sourced specs take up to their effective
 /// cap (explicit cap, else real export capacity); whatever is left is
@@ -662,10 +683,11 @@ fn allocate_import_specs(
     total_demand: f32,
     specs: &[PlanImportSpec],
     export_capacity: &HashMap<(String, String), f32>,
-) -> (Vec<ImportAllocation>, f32, bool) {
+) -> ImportSplit {
     let mut remaining = total_demand;
     let mut allocations: Vec<ImportAllocation> = Vec::new();
     let mut has_unsourced_spec = false;
+    let mut undeliverable = 0.0;
     for spec in specs.iter().filter(|s| s.item_id == item_id) {
         let Some(source_id) = &spec.source_factory_id else {
             has_unsourced_spec = true;
@@ -682,6 +704,10 @@ fn allocate_import_specs(
         }
         let cap = effective_external_cap(spec, export_capacity);
         let take = remaining.min(cap).max(0.0);
+        let offers = *export_capacity
+            .get(&(source_id.clone(), item_id.to_string()))
+            .unwrap_or(&0.0);
+        undeliverable += (take - offers).max(0.0);
         allocations.push(ImportAllocation {
             source_factory_id: source_id.clone(),
             resolved_ipm: take,
@@ -689,7 +715,42 @@ fn allocate_import_specs(
         remaining -= take;
     }
     let unassigned = if remaining > REPORTABLE_IPM { remaining } else { 0.0 };
-    (allocations, unassigned, has_unsourced_spec)
+    ImportSplit {
+        allocations,
+        unassigned_ipm: unassigned,
+        has_unsourced_spec,
+        undeliverable_ipm: if undeliverable > REPORTABLE_IPM { undeliverable } else { 0.0 },
+    }
+}
+
+/// The banner lines one item's import node earns: what nothing is
+/// sourced for, and what its sources cannot send.
+///
+/// Both can be true at once and they need different fixes — pick a
+/// source for the first, raise the producer's target for the second —
+/// so they stay two warnings rather than one summed number.
+fn warn_import_gaps(
+    item_id: &str,
+    split: &ImportSplit,
+    game_data: &GameData,
+    warnings: &mut Vec<PlanWarning>,
+) {
+    let unsourced = split.has_unsourced_spec || split.allocations.is_empty();
+    if split.unassigned_ipm > 0.0 && unsourced {
+        warnings.push(PlanWarning::ImportUnsourced {
+            item_id: item_id.to_string(),
+            item_name: item_name(item_id, game_data),
+            ipm: split.unassigned_ipm,
+        });
+    }
+    let short = split.undeliverable_ipm + if unsourced { 0.0 } else { split.unassigned_ipm };
+    if short > REPORTABLE_IPM {
+        warnings.push(PlanWarning::ImportShort {
+            item_id: item_id.to_string(),
+            item_name: item_name(item_id, game_data),
+            gap_ipm: short,
+        });
+    }
 }
 
 /// The recipes this compute may draw on, given the playthrough's tier.
@@ -764,6 +825,40 @@ fn warn_above_tier(
     });
 }
 
+/// Flag targets whose declared export slice is bigger than the rate the
+/// plan is sized to deliver.
+///
+/// The rate is the yardstick because it is the same one
+/// [`export_slice_ipm`] clamps against, so the banner and the offer
+/// list can never disagree about whether a slice is real. Runs on the
+/// assembled graph so the optimizer, the greedy fallback and a pinned
+/// recipe are all covered.
+///
+/// A target that never made it into the plan is left alone:
+/// `TargetUnplannable` already says the whole thing is missing, and a
+/// second line about its export slice buries that.
+fn warn_export_over_target(graph: &mut PlanGraph, targets: &[PlanTargetSpec], game_data: &GameData) {
+    let mut findings: Vec<PlanWarning> = Vec::new();
+    for t in targets {
+        let unplannable = graph.warnings.iter().any(|w| {
+            matches!(w, PlanWarning::TargetUnplannable { item_id, .. } if *item_id == t.item_id)
+        });
+        if unplannable {
+            continue;
+        }
+        let export_ipm = t.export_ipm.unwrap_or(0.0);
+        if export_ipm > t.ipm + REPORTABLE_IPM {
+            findings.push(PlanWarning::ExportOverTarget {
+                item_id: t.item_id.clone(),
+                item_name: item_name(&t.item_id, game_data),
+                export_ipm,
+                produced_ipm: t.ipm,
+            });
+        }
+    }
+    graph.warnings.extend(findings);
+}
+
 /// Compute the production graph: optimizer first, greedy fallback.
 ///
 /// The optimizer (see `solver.rs`) picks the recipe MIX that minimises
@@ -831,6 +926,7 @@ pub fn compute_plan_graph(
     if let Some((t, table)) = &tier_context {
         warn_above_tier(&mut graph, table, *t, game_data);
     }
+    warn_export_over_target(&mut graph, targets, game_data);
     Ok(graph)
 }
 
@@ -901,13 +997,11 @@ fn compute_plan_graph_solved(
     let target_ipms_all: HashMap<&str, f32> =
         structural_targets.iter().map(|t| (t.item_id.as_str(), t.ipm)).collect();
 
-    // Same import bookkeeping as the greedy path: target items are
-    // never cut, self rows mark mixed items, the rest are full cuts.
-    let cut_all: HashSet<String> = imports
-        .iter()
-        .filter(|s| !target_ipms_all.contains_key(s.item_id.as_str()))
-        .map(|s| s.item_id.clone())
-        .collect();
+    // Same import bookkeeping as the greedy path: an item the factory
+    // also builds — because it has a self row, or because it is a
+    // target — takes an external share on top of its local line; the
+    // rest is cut out of the graph entirely.
+    let sourced_items: HashSet<String> = imports.iter().map(|s| s.item_id.clone()).collect();
     let self_items: HashSet<String> = imports
         .iter()
         .filter(|sp| sp.source_factory_id.as_deref() == Some(factory_id))
@@ -923,12 +1017,41 @@ fn compute_plan_graph_solved(
         .filter(|sp| sp.source_factory_id.as_deref() != Some(factory_id))
         .cloned()
         .collect();
+    // A target is what this factory delivers, so its local line always
+    // survives — cutting it would delete the plan the user is looking
+    // at. Sourcing part of it is a different statement and a supported
+    // one: the mixed treatment below covers the target's own rate the
+    // same way it covers a step's consumption.
+    let built_here: HashSet<String> = self_items
+        .iter()
+        .cloned()
+        .chain(target_ipms_all.keys().map(|i| (*i).to_string()))
+        .collect();
+    // The two halves take different routes through the optimizer, and
+    // the difference is the point of the control rather than an accident
+    // of it. A full cut has no local line at all, so its recipes are
+    // struck from the candidate set and an import variable answers the
+    // whole demand; a mixed item keeps its recipes and the outside only
+    // covers the share the fixpoint sizes.
+    //
+    // The consequence worth knowing before changing either branch: an
+    // UNCAPPED source row means different things on the two routes.
+    // Mixed, it resolves to what the producer actually exports, so a
+    // source with nothing on offer reserves nothing and the local line
+    // carries on. Fully cut, it stays deliberately unbounded — there is
+    // no local line left to fall back on, so bounding it on a producer's
+    // current export slice would leave the demand with nowhere to go,
+    // and "however much it takes, from a factory I haven't built yet" is
+    // a legitimate thing to mean. The gap surfaces as a warning instead.
+    //
+    // So removing the self row moves an item between the two, which is
+    // exactly what "stop building this here" asks for.
     let full_cuts: HashSet<String> =
-        cut_all.iter().filter(|i| !self_items.contains(*i)).cloned().collect();
+        sourced_items.iter().filter(|i| !built_here.contains(*i)).cloned().collect();
     let import_caps = declared_import_caps(&full_cuts, imports);
     let mixed: Vec<String> = {
         let mut v: Vec<String> =
-            cut_all.iter().filter(|i| self_items.contains(*i)).cloned().collect();
+            sourced_items.iter().filter(|i| built_here.contains(*i)).cloned().collect();
         v.sort();
         v
     };
@@ -971,9 +1094,10 @@ fn compute_plan_graph_solved(
     let targets: Vec<PlanTargetSpec> = structural_targets
         .into_iter()
         .filter(|t| {
-            // `full_cuts` can't actually contain a target's item id (cut_all
-            // above is built by excluding target items), but the check
-            // mirrors solve()'s own "exogenous" exemption for parity.
+            // A target can never actually be a full cut: `full_cuts` is
+            // `sourced_items` less `built_here`, and `built_here` holds
+            // every target item. The check is here to mirror solve()'s
+            // own "exogenous" exemption for parity, not because it fires.
             if full_cuts.contains(&t.item_id) || reachable.contains(&t.item_id) {
                 true
             } else {
@@ -1002,17 +1126,14 @@ fn compute_plan_graph_solved(
     // scale shifts).
     let mut ext_supply: HashMap<String, f32> = HashMap::new();
     let mut solution: Option<solver::PlanSolution> = None;
-    // The supply map `solution` was actually solved against — kept as
-    // its own variable rather than reading `ext_supply` after the loop,
-    // because `ext_supply` moves on to `next` (the *following* pass's
-    // input) as soon as a pass converges or gets a solution, while a
-    // budget trip can stop the loop one iteration later. Assembling the
-    // graph from `ext_supply` in that case paired a solution solved
-    // against the previous (initially empty) supply with a newer supply
-    // it never saw — the import share and the recipe mix it's laid on
-    // top of would then belong to two different passes.
-    let mut solved_ext_supply: HashMap<String, f32> = HashMap::new();
     let started = std::time::Instant::now();
+    // Why the loop stopped, for the warning below. `settled` starts
+    // false so an empty `mixed` still has to reach the convergence
+    // check to claim it — which it does, on pass 0, vacuously.
+    let mut settled = false;
+    let mut stopped_on_budget = false;
+    let mut passes_run = 0usize;
+    let mut unconverged = 0usize;
     for pass in 0..4 {
         // The budget guards further work, never an answer already in
         // hand. Each extra pass only sharpens a mixed import's external
@@ -1022,13 +1143,16 @@ fn compute_plan_graph_solved(
         // all and returned `CycleDetected` for a plan the LP had just
         // solved.
         if pass > 0 && started.elapsed().as_millis() as u64 > options.solver_budget_ms {
+            stopped_on_budget = true;
             break;
         }
+        passes_run = pass + 1;
         let input = solver::SolveInput {
             demands: &demands,
             external_supply: &ext_supply,
             cut_items: &full_cuts,
             import_caps: &import_caps,
+            local_caps: &self_caps,
             claimed_supply: available_supply,
             recipe_overrides: &overrides,
             unlocked_alts,
@@ -1036,8 +1160,6 @@ fn compute_plan_graph_solved(
             tier_allowed,
         };
         let sol = solve_with_gate_relaxation(game_data, &input, &weights)?;
-        solved_ext_supply = ext_supply.clone();
-
         let mut next: HashMap<String, f32> = HashMap::new();
         for item in &mixed {
             let consumption: f32 = sol
@@ -1053,43 +1175,76 @@ fn compute_plan_graph_solved(
                     })
                 })
                 .sum::<f64>() as f32;
-            let share = if let Some(cap) = self_caps.get(item) {
-                // Pinned local line: external covers everything past it.
-                (consumption - cap.min(consumption)).max(0.0)
-            } else {
-                // Elastic local line: externals reserve what they can
-                // actually deliver, local builds the remainder.
-                let mut remaining = consumption;
-                let mut taken = 0.0;
-                for spec in external_specs.iter().filter(|sp| sp.item_id == *item) {
-                    let take = remaining.min(effective_external_cap(spec, export_capacity)).max(0.0);
-                    taken += take;
-                    remaining -= take;
-                }
-                taken
+            // A mixed *target* is drawn on by this factory's own
+            // deliveries as well as by its steps: its rate is demand on
+            // the item exactly as another step's input is.
+            let need = consumption + target_ipms.get(item.as_str()).copied().unwrap_or(0.0);
+            let offered: f32 = external_specs
+                .iter()
+                .filter(|sp| sp.item_id == *item)
+                .map(|sp| effective_external_cap(sp, export_capacity).max(0.0))
+                .sum();
+            // What this factory wants from outside: everything past the
+            // declared local build rate, or the whole need when the
+            // local line is elastic. Clamped to what the sources
+            // actually offer, so the import node reads a delivery rather
+            // than a claim on capacity nobody opened.
+            //
+            // This ceiling is half of what pins a capped local line. It
+            // stops a free import displacing the line the user asked
+            // for; `SolveInput::local_caps` stops the line growing past
+            // the cap. Neither alone pins it — the cap on its own is an
+            // upper bound the LP undercuts the moment imports are
+            // cheaper, and this share on its own is what the local line
+            // settles at only once the fixpoint converges, which pass 0
+            // and a tripped budget never do.
+            let wanted_from_outside = match self_caps.get(item) {
+                Some(cap) => (need - cap.min(need)).max(0.0),
+                None => need,
             };
+            let share = wanted_from_outside.min(offered);
             if share > 1e-3 {
                 next.insert(item.clone(), share);
             }
         }
-        let converged = mixed.iter().all(|m| {
-            (next.get(m).copied().unwrap_or(0.0) - ext_supply.get(m).copied().unwrap_or(0.0))
+        unconverged = mixed
+            .iter()
+            .filter(|m| {
+                (next.get(*m).copied().unwrap_or(0.0)
+                    - ext_supply.get(*m).copied().unwrap_or(0.0))
                 .abs()
-                < 1e-2
-        });
+                    >= 1e-2
+            })
+            .count();
         solution = Some(sol);
-        if converged {
+        if unconverged == 0 {
+            settled = true;
             break;
         }
         ext_supply = next;
+    }
+    // A mixed import's share is a number the designer prints, so an
+    // unsettled exit cannot look like a settled one in the logs. Warn,
+    // not error: the plan renders either way and the last pass's shares
+    // are a real answer, just not a fixed point.
+    if !settled {
+        tracing::warn!(
+            factory_id,
+            passes_run,
+            unconverged_items = unconverged,
+            budget_ms = options.solver_budget_ms,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            stopped_on = if stopped_on_budget { "budget" } else { "pass_limit" },
+            "plan refinement did not converge; mixed-import shares are the last pass's"
+        );
     }
     let sol = solution.expect("loop always sets a solution");
 
     let mut graph = assemble_solved_graph(
         &sol,
         &target_ipms,
-        &solved_ext_supply,
         &external_specs,
+        &self_caps,
         available_supply,
         export_capacity,
         sam_forced,
@@ -1106,8 +1261,10 @@ fn compute_plan_graph_solved(
 fn assemble_solved_graph(
     sol: &solver::PlanSolution,
     target_ipms: &HashMap<&str, f32>,
-    mixed_ext_supply: &HashMap<String, f32>,
     external_specs: &[PlanImportSpec],
+    // Declared local build rates, so a breach can be reported against
+    // the number the user typed and not just by how far it was missed.
+    self_caps: &HashMap<String, f32>,
     available_supply: &HashMap<String, f32>,
     export_capacity: &HashMap<(String, String), f32>,
     sam_forced: bool,
@@ -1209,16 +1366,14 @@ fn assemble_solved_graph(
             .or_default()
             .push((raw_node_key(item), **ipm as f32));
     }
-    // Full cuts (from the LP) and mixed external shares both surface
-    // as import nodes.
-    let mut import_ipm: HashMap<String, f32> = sol
+    // Full cuts and mixed shares alike surface as import nodes, sized
+    // by what the solve drew rather than by what the sources offered —
+    // an offer nobody drew on is headroom, not a delivery to route.
+    let import_ipm: HashMap<String, f32> = sol
         .imported
         .iter()
         .map(|(item, ipm)| (item.clone(), *ipm as f32))
         .collect();
-    for (item, share) in mixed_ext_supply {
-        *import_ipm.entry(item.clone()).or_insert(0.0) += *share;
-    }
     for (item, ipm) in &import_ipm {
         if *ipm > 1e-3 {
             producers
@@ -1363,36 +1518,43 @@ fn assemble_solved_graph(
         }
     }
 
+    // A cap the plan could not build within. Its own finding, not an
+    // import gap: the lever is the number the user typed, and a factory
+    // with no source rows at all can still breach one. The solver hands
+    // back only the breach, so the rate the line settled at is the cap
+    // plus it.
+    // Walked over the caps rather than over the breaches, so the cap
+    // the warning quotes always comes from the row the user typed. An
+    // item with no entry in `over_local_cap` was held within its cap.
+    let mut capped_items: Vec<(&String, &f32)> = self_caps.iter().collect();
+    capped_items.sort_by(|a, b| a.0.cmp(b.0));
+    for (item, cap) in capped_items {
+        let over = sol.over_local_cap.get(item).copied().unwrap_or(0.0) as f32;
+        if over > REPORTABLE_IPM {
+            warnings.push(PlanWarning::LocalCapExceeded {
+                item_id: item.clone(),
+                item_name: item_name(item, game_data),
+                cap_ipm: *cap,
+                needed_ipm: cap + over,
+            });
+        }
+    }
+
     let mut import_items: Vec<(&String, &f32)> = import_ipm.iter().collect();
     import_items.sort_by(|a, b| a.0.cmp(b.0));
     for (item, demand) in import_items {
         if *demand <= 1e-3 {
             continue;
         }
-        let (allocations, unassigned, has_unsourced_spec) =
-            allocate_import_specs(item, *demand, external_specs, export_capacity);
-        if unassigned > 0.0 {
-            if has_unsourced_spec || allocations.is_empty() {
-                warnings.push(PlanWarning::ImportUnsourced {
-                    item_id: item.clone(),
-                    item_name: item_name(item, game_data),
-                    ipm: unassigned,
-                });
-            } else {
-                warnings.push(PlanWarning::ImportShort {
-                    item_id: item.clone(),
-                    item_name: item_name(item, game_data),
-                    gap_ipm: unassigned,
-                });
-            }
-        }
+        let split = allocate_import_specs(item, *demand, external_specs, export_capacity);
+        warn_import_gaps(item, &split, game_data, &mut warnings);
         nodes.push(PlanNode::Import {
             node_key: import_node_key(item),
             item_id: item.clone(),
             item_name: item_name(item, game_data),
             ipm: *demand,
-            allocations,
-            unassigned_ipm: unassigned,
+            allocations: split.allocations,
+            unassigned_ipm: split.unassigned_ipm,
         });
     }
 
@@ -1479,14 +1641,42 @@ pub fn compute_plan_graph_greedy(
     let target_ipms_all: HashMap<&str, f32> =
         structural_targets.iter().map(|t| (t.item_id.as_str(), t.ipm)).collect();
 
-    // A target is, by definition, built in this factory — an import
-    // spec for the same item would cut the target itself out of the
-    // graph, so target items never enter the cut set.
-    let cut_items: HashSet<String> = imports
+    // A source row pointing at THIS factory means "also build it
+    // here": external sources absorb up to their caps and the local
+    // line elastically builds the remainder. A target counts as built
+    // here too — it is what the factory delivers, so its local line
+    // always survives even when part of the rate is sourced.
+    let external_specs: Vec<PlanImportSpec> = imports
         .iter()
-        .filter(|s| !target_ipms_all.contains_key(s.item_id.as_str()))
-        .map(|s| s.item_id.clone())
+        .filter(|sp| sp.source_factory_id.as_deref() != Some(factory_id))
+        .cloned()
         .collect();
+    let self_items: HashSet<String> = imports
+        .iter()
+        .filter(|sp| sp.source_factory_id.as_deref() == Some(factory_id))
+        .map(|sp| sp.item_id.clone())
+        .collect();
+    // A cap on the self row pins the local line ("build exactly N here");
+    // without one the local line elastically covers whatever the
+    // externals can't.
+    let self_caps: HashMap<String, f32> = imports
+        .iter()
+        .filter(|sp| sp.source_factory_id.as_deref() == Some(factory_id))
+        .filter_map(|sp| sp.ipm_cap.map(|cap| (sp.item_id.clone(), cap.max(0.0))))
+        .collect();
+    let built_here: HashSet<String> = self_items
+        .iter()
+        .cloned()
+        .chain(target_ipms_all.keys().map(|i| (*i).to_string()))
+        .collect();
+    // Every sourced item is cut at collection time; the mixed ones are
+    // seeded back into the chain below once their local share is known.
+    let cut_items: HashSet<String> = imports.iter().map(|s| s.item_id.clone()).collect();
+    // Items with no local line at all — the ones whose subtree really
+    // does leave the graph, and the set a target's viability check has
+    // to be read against.
+    let full_cuts: HashSet<String> =
+        cut_items.iter().filter(|i| !built_here.contains(*i)).cloned().collect();
 
     // A second filter: a target can have a real recipe (passing the check
     // above) and still be impossible — its chain can bottom out on an
@@ -1500,12 +1690,12 @@ pub fn compute_plan_graph_greedy(
     let targets: Vec<PlanTargetSpec> = structural_targets
         .into_iter()
         .filter(|t| {
-            if cut_items.contains(&t.item_id)
+            if full_cuts.contains(&t.item_id)
                 || structurally_viable_for_item(
                     &t.item_id,
                     unlocked_alts,
                     tier_allowed,
-                    &cut_items,
+                    &full_cuts,
                     game_data,
                     &mut struct_cache,
                     &mut HashSet::new(),
@@ -1527,29 +1717,6 @@ pub fn compute_plan_graph_greedy(
     }
     let target_ipms: HashMap<&str, f32> =
         targets.iter().map(|t| (t.item_id.as_str(), t.ipm)).collect();
-
-    // A source row pointing at THIS factory means "also build it
-    // here": external sources absorb up to their caps and the local
-    // line elastically builds the remainder. Items with import rows
-    // but no self row are fully imported (the original cut).
-    let external_specs: Vec<PlanImportSpec> = imports
-        .iter()
-        .filter(|sp| sp.source_factory_id.as_deref() != Some(factory_id))
-        .cloned()
-        .collect();
-    let self_items: HashSet<String> = imports
-        .iter()
-        .filter(|sp| sp.source_factory_id.as_deref() == Some(factory_id))
-        .map(|sp| sp.item_id.clone())
-        .collect();
-    // A cap on the self row pins the local line ("build exactly N here");
-    // without one the local line elastically covers whatever the
-    // externals can't.
-    let self_caps: HashMap<String, f32> = imports
-        .iter()
-        .filter(|sp| sp.source_factory_id.as_deref() == Some(factory_id))
-        .filter_map(|sp| sp.ipm_cap.map(|cap| (sp.item_id.clone(), cap.max(0.0))))
-        .collect();
 
     // Honour the user's recipe choices, dropping invalid ids the same
     // way the legacy path does (stale override must never wedge the
@@ -1603,11 +1770,8 @@ pub fn compute_plan_graph_greedy(
     // demand only ever grows, so this converges (20 rounds is far
     // beyond any sane chain depth).
     let mixed_items: Vec<String> = {
-        let mut v: Vec<String> = cut_items
-            .iter()
-            .filter(|i| self_items.contains(*i))
-            .cloned()
-            .collect();
+        let mut v: Vec<String> =
+            cut_items.iter().filter(|i| built_here.contains(*i)).cloned().collect();
         v.sort();
         v
     };
@@ -1617,22 +1781,24 @@ pub fn compute_plan_graph_greedy(
             let mut any_delta = false;
             for item in &mixed_items {
                 let demand = *imported_demand.get(item).unwrap_or(&0.0);
-                let local_needed = if let Some(cap) = self_caps.get(item) {
-                    // Pinned local line: build exactly the cap (or the
-                    // whole demand if it's smaller); externals cover
-                    // the rest and any gap surfaces as a warning.
-                    cap.min(demand)
-                } else {
-                    // Elastic local line: externals reserve in
-                    // declared order up to what they can actually
-                    // deliver, the local line builds the remainder.
-                    let mut remaining = demand;
-                    for spec in external_specs.iter().filter(|sp| sp.item_id == *item) {
-                        let take = remaining.min(effective_external_cap(spec, export_capacity));
-                        remaining = (remaining - take.max(0.0)).max(0.0);
-                    }
-                    remaining
+                // What this factory asks the outside for: everything
+                // past the declared local build rate, or the whole
+                // demand when the local line is elastic.
+                let wanted_from_outside = match self_caps.get(item) {
+                    Some(cap) => (demand - cap.min(demand)).max(0.0),
+                    None => demand,
                 };
+                // Externals reserve in declared order, up to what they
+                // can actually deliver; the local line builds the rest,
+                // growing past its cap when nothing else will cover it.
+                // The optimizer prices that same breach and reports it
+                // the same way — see `SolveInput::local_caps`.
+                let mut remaining = wanted_from_outside;
+                for spec in external_specs.iter().filter(|sp| sp.item_id == *item) {
+                    let take = remaining.min(effective_external_cap(spec, export_capacity));
+                    remaining = (remaining - take.max(0.0)).max(0.0);
+                }
+                let local_needed = demand - (wanted_from_outside - remaining);
                 let already = *seeded_local.get(item).unwrap_or(&0.0);
                 let delta = local_needed - already;
                 if delta > 1e-3 {
@@ -1792,6 +1958,23 @@ pub fn compute_plan_graph_greedy(
         });
     }
 
+    // A local build rate the chain had to outgrow, reported exactly as
+    // the optimizer path reports it.
+    let mut capped_items: Vec<(&String, &f32)> = self_caps.iter().collect();
+    capped_items.sort_by(|a, b| a.0.cmp(b.0));
+    for (item_id, cap) in capped_items {
+        let built = *seeded_local.get(item_id).unwrap_or(&0.0);
+        let over = built - cap;
+        if over > REPORTABLE_IPM {
+            warnings.push(PlanWarning::LocalCapExceeded {
+                item_id: item_id.clone(),
+                item_name: item_name(item_id, game_data),
+                cap_ipm: *cap,
+                needed_ipm: built,
+            });
+        }
+    }
+
     // Raw nodes, sorted for a deterministic graph (HashMap order isn't).
     let mut raw_items: Vec<(&String, &f32)> = raw_demand.iter().collect();
     raw_items.sort_by(|a, b| a.0.cmp(b.0));
@@ -1825,30 +2008,15 @@ pub fn compute_plan_graph_greedy(
             continue;
         }
         let demand = &external;
-        let (allocations, unassigned, has_unsourced_spec) =
-            allocate_import_specs(item_id, *demand, &external_specs, export_capacity);
-        if unassigned > 0.0 {
-            if has_unsourced_spec || allocations.is_empty() {
-                warnings.push(PlanWarning::ImportUnsourced {
-                    item_id: item_id.clone(),
-                    item_name: item_name(item_id, game_data),
-                    ipm: unassigned,
-                });
-            } else {
-                warnings.push(PlanWarning::ImportShort {
-                    item_id: item_id.clone(),
-                    item_name: item_name(item_id, game_data),
-                    gap_ipm: unassigned,
-                });
-            }
-        }
+        let split = allocate_import_specs(item_id, *demand, &external_specs, export_capacity);
+        warn_import_gaps(item_id, &split, game_data, &mut warnings);
         nodes.push(PlanNode::Import {
             node_key: import_node_key(item_id),
             item_id: item_id.clone(),
             item_name: item_name(item_id, game_data),
             ipm: *demand,
-            allocations,
-            unassigned_ipm: unassigned,
+            allocations: split.allocations,
+            unassigned_ipm: split.unassigned_ipm,
         });
     }
 
@@ -1949,6 +2117,41 @@ mod tests {
     }
 
     #[test]
+    fn the_two_newest_warnings_serialise_with_camelcase_fields() {
+        // The same defence in depth as the error test above, for the two
+        // variants that carry more than one number. `rename_all` renames
+        // the VARIANT; only `rename_all_fields` renames a variant's
+        // fields, and losing it leaves both renderers reading `undefined`
+        // and printing `NaN/min` with every Rust and TypeScript test
+        // still green.
+        let json = serde_json::to_string(&PlanWarning::ExportOverTarget {
+            item_id: "Desc_Cable_C".into(),
+            item_name: "Cable".into(),
+            export_ipm: 90.0,
+            produced_ipm: 60.0,
+        })
+        .expect("serialise");
+        assert!(json.contains("\"kind\":\"exportOverTarget\""), "got {json}");
+        assert!(json.contains("\"itemId\":\"Desc_Cable_C\""), "got {json}");
+        assert!(json.contains("\"itemName\":\"Cable\""), "got {json}");
+        assert!(json.contains("\"exportIpm\":90.0"), "got {json}");
+        assert!(json.contains("\"producedIpm\":60.0"), "got {json}");
+
+        let json = serde_json::to_string(&PlanWarning::LocalCapExceeded {
+            item_id: "Desc_Wire_C".into(),
+            item_name: "Wire".into(),
+            cap_ipm: 20.0,
+            needed_ipm: 120.0,
+        })
+        .expect("serialise");
+        assert!(json.contains("\"kind\":\"localCapExceeded\""), "got {json}");
+        assert!(json.contains("\"itemId\":\"Desc_Wire_C\""), "got {json}");
+        assert!(json.contains("\"itemName\":\"Wire\""), "got {json}");
+        assert!(json.contains("\"capIpm\":20.0"), "got {json}");
+        assert!(json.contains("\"neededIpm\":120.0"), "got {json}");
+    }
+
+    #[test]
     fn build_stage_power_uses_the_1_321928_curve_not_clock_squared() {
         // A 4 MW Constructor at 50% clock is 1.6 MW under Satisfactory's
         // real curve (0.5^1.321928 ≈ 0.4). The old `(clock/100).powi(2)`
@@ -1987,6 +2190,87 @@ mod tests {
             .iter()
             .filter_map(|n| match n {
                 PlanNode::Recipe { node_key, .. } => Some(node_key.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Where `capture_logs` puts the events raised on this thread.
+    // `None` means this thread is not capturing, which is every thread
+    // running every other test.
+    thread_local! {
+        static LOG_SINK: std::cell::RefCell<Option<Vec<String>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `f` and returns every `tracing` event it raised on this
+    /// thread, so a log line can be asserted on the way a return value
+    /// is.
+    ///
+    /// The subscriber is installed GLOBALLY and once. A thread-local
+    /// one is not enough: `tracing` caches a callsite's interest the
+    /// first time it is reached, and a callsite first reached on a
+    /// thread with no subscriber is cached as disabled for the life of
+    /// the process. Under `cargo test` that is whichever test happens to
+    /// run first, so a thread-local subscriber makes this pass alone and
+    /// fail in the suite. The sink stays thread-local, which is what
+    /// keeps parallel tests out of each other's captures.
+    ///
+    /// Because the install is global, this is the only one a test
+    /// binary may have: a second `set_global_default` anywhere panics.
+    /// Another slice wanting log assertions must therefore promote this
+    /// helper to a shared `#[cfg(test)]` module and keep the one static
+    /// `Once`, never copy it — two copies are two installs.
+    fn capture_logs<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        struct Sink;
+        struct Render(String);
+        impl tracing::field::Visit for Render {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.push_str(&format!(" {}={value:?}", field.name()));
+            }
+        }
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Sink {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                LOG_SINK.with(|sink| {
+                    if let Some(events) = sink.borrow_mut().as_mut() {
+                        let mut rendered = Render(event.metadata().level().to_string());
+                        event.record(&mut rendered);
+                        events.push(rendered.0);
+                    }
+                });
+            }
+        }
+
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(|| {
+            tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Sink))
+                .expect("no other test installs a global tracing subscriber");
+        });
+
+        LOG_SINK.with(|sink| *sink.borrow_mut() = Some(Vec::new()));
+        let out = f();
+        let captured = LOG_SINK.with(|sink| sink.borrow_mut().take()).unwrap_or_default();
+        (out, captured)
+    }
+
+    /// Every local-cap breach reported for one item, as
+    /// `(cap_ipm, needed_ipm)`. Both figures travel together because
+    /// the warning's whole job is the distance between them, and a test
+    /// reading only one of them passes when the two are swapped.
+    fn local_cap_breaches(graph: &PlanGraph, item_id: &str) -> Vec<(f32, f32)> {
+        graph
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                PlanWarning::LocalCapExceeded { item_id: id, cap_ipm, needed_ipm, .. }
+                    if id == item_id =>
+                    Some((*cap_ipm, *needed_ipm)),
                 _ => None,
             })
             .collect()
@@ -2327,6 +2611,7 @@ mod tests {
         // cap, the second (uncapped) absorbs the rest because its
         // plan actually offers enough.
         let mut capacity = HashMap::new();
+        capacity.insert(("fac-A".to_string(), "Desc_Wire_C".to_string()), 50.0);
         capacity.insert(("fac-B".to_string(), "Desc_Wire_C".to_string()), 100.0);
         let graph = compute_plan_graph(
             "fac-self",
@@ -2398,8 +2683,11 @@ mod tests {
         let gd = GameData::from_bundled().unwrap();
         let mut supply = HashMap::new();
         supply.insert("Desc_OreCopper_C".into(), 100000.0);
-        // Cable @60 needs 120 Wire. External factory caps at 50; a
-        // self row keeps the local line, which builds the other 70.
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 50.0);
+        // Cable @60 needs 120 Wire. External factory caps at 50 and
+        // really exports 50; a self row keeps the local line, which
+        // builds the other 70.
         let graph = compute_plan_graph(
             "fac-self",
             &[target("Desc_Cable_C", 60.0)],
@@ -2411,7 +2699,7 @@ mod tests {
                 import_spec("Desc_Wire_C", Some("fac-self"), None),
             ],
             &HashMap::new(),
-            &HashMap::new(),
+            &capacity,
             &PlanComputeOptions::default(),
             &gd,
         )
@@ -2459,22 +2747,75 @@ mod tests {
     }
 
     #[test]
-    fn a_budget_trip_mid_refinement_keeps_the_solution_paired_with_its_own_supply() {
+    fn a_refinement_that_runs_out_of_budget_says_so_in_the_log() {
+        // A mixed import's share is a figure the designer prints, and it
+        // is only settled once this loop reaches a fixed point. A run
+        // that stopped on its clock instead produces the same graph,
+        // saves the same way and reads exactly as confident — so the
+        // only place the difference can live is the log.
+        //
+        // Same fixture as the budget-trip test below: the loop needs a
+        // second pass and the zero budget denies it one.
+        let gd = GameData::from_bundled().unwrap();
+        let mut supply = HashMap::new();
+        supply.insert("Desc_OreCopper_C".into(), 100000.0);
+        let imports = [
+            import_spec("Desc_Wire_C", Some("fac-wire"), Some(50.0)),
+            import_spec("Desc_Wire_C", Some("fac-self"), None),
+        ];
+        let plan = |budget_ms: u64| {
+            compute_plan_graph(
+                "fac-self",
+                &[target("Desc_Cable_C", 60.0)],
+                &unlocked(),
+                None,
+                &supply,
+                &imports,
+                &HashMap::new(),
+                &HashMap::new(),
+                &PlanComputeOptions { include_sam: false, solver_budget_ms: budget_ms },
+                &gd,
+            )
+            .expect("the plan still computes either way")
+        };
+
+        let (_, tripped) = capture_logs(|| plan(0));
+        let line = tripped
+            .iter()
+            .find(|l| l.contains("plan refinement did not converge"))
+            .unwrap_or_else(|| panic!("no unconverged warning was raised: {tripped:?}"));
+        assert!(line.starts_with("WARN"), "warn, not error — the plan renders: {line}");
+        assert!(line.contains("stopped_on=\"budget\""), "names why it stopped: {line}");
+        assert!(line.contains("unconverged_items=1"), "names how many were unsettled: {line}");
+        assert!(line.contains("passes_run=1"), "names how far it got: {line}");
+        assert!(line.contains("factory_id=\"fac-self\""), "names whose plan it was: {line}");
+
+        // The control. Without it the assertions above hold just as
+        // well on a build that warns after every solve, and a line that
+        // is always there distinguishes nothing.
+        let (_, settled) = capture_logs(|| plan(5_000));
+        assert!(
+            !settled.iter().any(|l| l.contains("plan refinement did not converge")),
+            "a converged solve must stay quiet: {settled:?}"
+        );
+    }
+
+    #[test]
+    fn a_budget_trip_mid_refinement_imports_only_what_the_solve_itself_drew() {
         // Same mixed-source shape as the test above (Cable @60 needs 120
         // Wire, external caps at 50, a self row keeps the local line
-        // elastic) but with the budget forced to zero so the refinement
-        // loop stops after pass 0's solve — before the external share it
-        // computed ever gets used as an *input* to another solve.
+        // elastic) with the budget forced to zero, so the refinement
+        // loop stops after pass 0's solve.
         //
-        // Pass 0 solves with an empty external-supply map (nothing
-        // reserved yet), so its recipe mix builds Wire fully local at
-        // 120/min. The loop then computes what pass 1 *would* reserve
-        // externally (50/min) and, before this fix, threw that number
-        // into the assembled graph anyway — pairing a 120/min-local
-        // solution with a 50/min import on top of it, 170/min supplied
-        // against 120/min of actual demand. The graph must only ever
-        // reflect what `sol` itself produced: fully local here, with no
-        // import riding along uninvited.
+        // Pass 0 solves with an empty external-supply map, so its recipe
+        // mix builds Wire fully local at 120/min. The loop then computes
+        // the share pass 1 would have reserved outside — 50/min that no
+        // solve has ever run against. What keeps that number off the
+        // screen is where import nodes are sized from: `sol.imported`,
+        // the solve's own import variables, and nothing else. A share
+        // the loop merely projected has no route into the graph, so the
+        // supply drawn can never outrun the demand solved for, on any
+        // pass and at any budget.
         let gd = GameData::from_bundled().unwrap();
         let mut supply = HashMap::new();
         supply.insert("Desc_OreCopper_C".into(), 100000.0);
@@ -2520,8 +2861,9 @@ mod tests {
              {wire_local} local + {wire_import} import = {}",
             wire_local + wire_import
         );
-        // Pass 0 (the only pass that ran) solved fully local — the
-        // import share it computed afterward was never solved against.
+        // Pass 0, the only pass that ran, solved fully local. The 50/min
+        // the loop projected afterwards is the number that must not
+        // appear, and 0 is the only reading that proves it did not.
         assert!((wire_local - 120.0).abs() < 0.5, "got {wire_local}");
         assert_eq!(wire_import, 0.0, "no import was ever solved for; none should be assembled");
     }
@@ -2572,16 +2914,17 @@ mod tests {
 
     #[test]
     fn self_row_cap_pins_the_local_share() {
-        // "Build it here" with an explicit amount: local builds the
-        // cap, externals cover the rest up to what they offer, and any
-        // gap warns instead of blocking.
+        // "Build it here" with an explicit amount. The number is a bound
+        // on the local recipe's runs, and the import share is capped at
+        // what the plan asked the outside for, so the two together
+        // settle the line on exactly what the user typed.
         let gd = GameData::from_bundled().unwrap();
         let mut supply = HashMap::new();
         supply.insert("Desc_OreCopper_C".into(), 100000.0);
         let mut capacity = HashMap::new();
-        capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 30.0);
-        // Cable @60 needs 120 Wire. Local pinned at 80; fac-wire only
-        // offers 30 → 10 short.
+        capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 90.0);
+        // Cable @60 needs 120 Wire. Local pinned at 80; fac-wire can
+        // cover the other 40 out of the 90 it offers.
         let graph = compute_plan_graph(
             "fac-self",
             &[target("Desc_Cable_C", 60.0)],
@@ -2598,30 +2941,204 @@ mod tests {
             &gd,
         )
         .unwrap();
-        let wire_local = graph
-            .nodes
+        let (local, imported, _) = mixed_item_supply(&graph, "Desc_Wire_C");
+        assert!((local - 80.0).abs() < 0.5, "local pinned at 80, got {local}");
+        assert!((imported - 40.0).abs() < 0.5, "the outside covers 120 - 80, got {imported}");
+        assert!(
+            graph.warnings.is_empty(),
+            "a cap the plan can keep is not a finding: {:?}",
+            graph.warnings
+        );
+
+        // The line must not drift below the cap either. An offer big
+        // enough to cover everything is free to the optimizer, and
+        // "build 80 here" has to survive it — otherwise the field means
+        // nothing on exactly the plans where a source exists.
+        let mut generous = HashMap::new();
+        generous.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 500.0);
+        let graph = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &supply,
+            &[
+                import_spec("Desc_Wire_C", Some("fac-wire"), None),
+                import_spec("Desc_Wire_C", Some("fac-self"), Some(80.0)),
+            ],
+            &HashMap::new(),
+            &generous,
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+        let (local, imported, _) = mixed_item_supply(&graph, "Desc_Wire_C");
+        assert!((local - 80.0).abs() < 0.5, "still pinned at 80, got {local}");
+        assert!((imported - 40.0).abs() < 0.5, "only the remainder is drawn, got {imported}");
+    }
+
+    #[test]
+    fn a_local_build_rate_the_plan_cannot_keep_is_reported_not_quietly_broken() {
+        // Local pinned at 80 with sources covering only 30 leaves 110
+        // against a need of 120, which is not a plan that runs. The line
+        // takes the extra 10 and that breach is the finding — the cap is
+        // priced rather than forbidden so the graph always renders.
+        let gd = GameData::from_bundled().unwrap();
+        let mut supply = HashMap::new();
+        supply.insert("Desc_OreCopper_C".into(), 100000.0);
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 30.0);
+        let graph = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &supply,
+            &[
+                import_spec("Desc_Wire_C", Some("fac-wire"), None),
+                import_spec("Desc_Wire_C", Some("fac-self"), Some(80.0)),
+            ],
+            &HashMap::new(),
+            &capacity,
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+        let (local, imported, _) = mixed_item_supply(&graph, "Desc_Wire_C");
+        assert!((local - 90.0).abs() < 0.5, "the line covers what nobody sends, got {local}");
+        assert!((imported - 30.0).abs() < 0.5, "the import node reads a delivery, got {imported}");
+        assert!(
+            (local + imported - 120.0).abs() < 0.5,
+            "and the plan still builds its Cable: {local} + {imported}"
+        );
+        let breaches = local_cap_breaches(&graph, "Desc_Wire_C");
+        assert_eq!(breaches.len(), 1, "one finding for the one breach: {:?}", graph.warnings);
+        assert!((breaches[0].0 - 80.0).abs() < 0.5, "the cap named is the one typed, got {}", breaches[0].0);
+        assert!((breaches[0].1 - 90.0).abs() < 0.5, "80 asked for, 90 built, got {}", breaches[0].1);
+    }
+
+    #[test]
+    fn a_broken_cap_and_a_short_source_on_one_item_are_two_findings_and_only_two() {
+        // The two halves of one item's supply can fail at once, and they
+        // are separate sentences with separate fixes: the local line
+        // grew past the 20/min the user typed, and the source it leant
+        // on to stop growing further promised 50 while exporting 10.
+        // Reporting either one alone hides half the reason the plan does
+        // not run; reporting a third makes the reader hunt for a
+        // problem that is not there.
+        let gd = GameData::from_bundled().unwrap();
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 10.0);
+        let graph = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &[
+                import_spec("Desc_Wire_C", Some("fac-self"), Some(20.0)),
+                import_spec("Desc_Wire_C", Some("fac-wire"), Some(50.0)),
+            ],
+            &HashMap::new(),
+            &capacity,
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+
+        let breaches = local_cap_breaches(&graph, "Desc_Wire_C");
+        assert_eq!(breaches.len(), 1, "one broken cap: {:?}", graph.warnings);
+        assert!((breaches[0].0 - 20.0).abs() < 0.5, "the cap typed, got {}", breaches[0].0);
+        assert!(
+            (breaches[0].1 - 70.0).abs() < 0.5,
+            "120 needed less the 50 reserved outside, got {}",
+            breaches[0].1
+        );
+
+        let short: Vec<f32> = graph
+            .warnings
             .iter()
-            .find_map(|n| match n {
-                PlanNode::Recipe { item_id, output_ipm, .. } if item_id == "Desc_Wire_C" =>
-                    Some(*output_ipm),
+            .filter_map(|w| match w {
+                PlanWarning::ImportShort { item_id, gap_ipm, .. } if item_id == "Desc_Wire_C" =>
+                    Some(*gap_ipm),
                 _ => None,
             })
-            .expect("pinned local wire line");
-        assert!((wire_local - 80.0).abs() < 0.5, "local pinned at 80, got {wire_local}");
-        let import = graph
-            .nodes
-            .iter()
-            .find_map(|n| match n {
-                PlanNode::Import { item_id, ipm, allocations, unassigned_ipm, .. }
-                    if item_id == "Desc_Wire_C" =>
-                    Some((*ipm, allocations.clone(), *unassigned_ipm)),
-                _ => None,
-            })
-            .expect("import node carries the external share");
-        assert!((import.0 - 40.0).abs() < 0.5, "external share = 120 - 80, got {}", import.0);
-        assert!((import.1[0].resolved_ipm - 30.0).abs() < 0.5, "capacity-limited allocation");
-        assert!((import.2 - 10.0).abs() < 0.5, "gap surfaces as unassigned");
-        assert!(graph.warnings.iter().any(|w| matches!(w, PlanWarning::ImportShort { .. })));
+            .collect();
+        assert_eq!(short.len(), 1, "one underfed source: {:?}", graph.warnings);
+        assert!((short[0] - 40.0).abs() < 0.5, "50 asked of a source offering 10, got {}", short[0]);
+
+        // The boundary the two assertions above cannot see between them:
+        // a third line, or the same gap counted twice under another
+        // variant, still satisfies "one of each".
+        assert_eq!(
+            graph.warnings.len(),
+            2,
+            "the whole warning set, not just the two looked for: {:?}",
+            graph.warnings
+        );
+    }
+
+    #[test]
+    fn a_local_build_rate_binds_with_no_external_source_at_all() {
+        // The field is reachable with a source row beside it and stays
+        // in the plan after that row is deleted. Honouring it by
+        // conjuring the remainder invents an import node with no source
+        // and no control to remove it; ignoring it makes the number the
+        // user typed disappear silently. Neither: the line covers the
+        // demand and the plan says the cap could not be kept.
+        let gd = GameData::from_bundled().unwrap();
+        let alone = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &[import_spec("Desc_Wire_C", Some("fac-self"), Some(20.0))],
+            &HashMap::new(),
+            &HashMap::new(),
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+        let (local, imported, _) = mixed_item_supply(&alone, "Desc_Wire_C");
+        assert!((local - 120.0).abs() < 0.5, "the line covers the demand, got {local}");
+        assert_eq!(imported, 0.0, "nothing is sourced, so nothing is imported");
+        assert!(
+            !alone
+                .nodes
+                .iter()
+                .any(|n| matches!(n, PlanNode::Import { item_id, .. } if item_id == "Desc_Wire_C")),
+            "no import node with nothing behind it"
+        );
+        let breaches = local_cap_breaches(&alone, "Desc_Wire_C");
+        assert_eq!(breaches.len(), 1, "the cap is 100 short of the demand: {:?}", alone.warnings);
+        assert!((breaches[0].0 - 20.0).abs() < 0.5, "the cap named is the one typed, got {}", breaches[0].0);
+        assert!((breaches[0].1 - 120.0).abs() < 0.5, "20 asked for, 120 built, got {}", breaches[0].1);
+
+        // The control: add a source that can carry the rest and the same
+        // cap binds exactly, with nothing to report.
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 100.0);
+        let sourced = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &[
+                import_spec("Desc_Wire_C", Some("fac-self"), Some(20.0)),
+                import_spec("Desc_Wire_C", Some("fac-wire"), None),
+            ],
+            &HashMap::new(),
+            &capacity,
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+        let (local, imported, _) = mixed_item_supply(&sourced, "Desc_Wire_C");
+        assert!((local - 20.0).abs() < 0.5, "the cap binds the local line, got {local}");
+        assert!((imported - 100.0).abs() < 0.5, "the source covers the rest, got {imported}");
+        assert!(sourced.warnings.is_empty(), "{:?}", sourced.warnings);
     }
 
     #[test]
@@ -2875,6 +3392,82 @@ mod tests {
             "unsourced import must warn (not error): {:?}",
             graph.warnings
         );
+        // One gap earns one line. `warn_import_gaps` folds the
+        // unassigned remainder into `ImportShort` only when the item
+        // HAS sources, and this item has none — so a second line here
+        // would be the same demand counted twice, the second telling
+        // the user to raise a cap that does not exist. The assertion
+        // above is this one's positive control: the unsourced arm
+        // provably ran.
+        assert!(
+            !graph.warnings.iter().any(|w| matches!(
+                w,
+                PlanWarning::ImportShort { item_id, .. } if item_id == "Desc_CopperIngot_C"
+            )),
+            "an unsourced gap is not also a source shortfall: {:?}",
+            graph.warnings
+        );
+    }
+
+    #[test]
+    fn an_unsourced_spec_beside_a_short_source_is_one_line_each() {
+        let gd = GameData::from_bundled().unwrap();
+        // Wire is fully cut — no self row — with two source rows: one
+        // naming a factory that caps at 50 while really exporting 10,
+        // and one naming nobody. Both gaps are real and they need
+        // different fixes: pick a source for the 70 nothing covers,
+        // raise the producer for the 40 its cap outruns. Two lines,
+        // and the 40 must not be swept into the 70.
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 10.0);
+        let graph = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &HashMap::new(),
+            &[
+                import_spec("Desc_Wire_C", Some("fac-wire"), Some(50.0)),
+                import_spec("Desc_Wire_C", None, None),
+            ],
+            &HashMap::new(),
+            &capacity,
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+
+        let unsourced: Vec<f32> = graph
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                PlanWarning::ImportUnsourced { item_id, ipm, .. } if item_id == "Desc_Wire_C" =>
+                    Some(*ipm),
+                _ => None,
+            })
+            .collect();
+        let short: Vec<f32> = graph
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                PlanWarning::ImportShort { item_id, gap_ipm, .. } if item_id == "Desc_Wire_C" =>
+                    Some(*gap_ipm),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(unsourced.len(), 1, "exactly one unsourced line: {:?}", graph.warnings);
+        assert_eq!(short.len(), 1, "exactly one shortfall line: {:?}", graph.warnings);
+        assert!((unsourced[0] - 70.0).abs() < 0.5, "120 needed, 50 allocated, got {}", unsourced[0]);
+        assert!((short[0] - 40.0).abs() < 0.5, "50 asked of a source offering 10, got {}", short[0]);
+        // The set's boundary, not just its members: nothing else is
+        // reported for this item, so folding one gap into the other
+        // cannot hide inside a longer list.
+        assert_eq!(
+            graph.warnings.len(),
+            2,
+            "two gaps, two lines, nothing else: {:?}",
+            graph.warnings
+        );
     }
 
     #[test]
@@ -2882,6 +3475,8 @@ mod tests {
         let gd = GameData::from_bundled().unwrap();
         let mut supply = HashMap::new();
         supply.insert("Desc_OreCopper_C".into(), 100000.0);
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 50.0);
         // Cable @60 needs 120 Wire/min on the standard chain. Source A
         // caps at 50 → 70 short, sourced-only → ImportShort.
         let graph = compute_plan_graph(
@@ -2892,7 +3487,7 @@ mod tests {
             &supply,
             &[import_spec("Desc_Wire_C", Some("fac-wire"), Some(50.0))],
             &HashMap::new(),
-            &HashMap::new(),
+            &capacity,
             &PlanComputeOptions::default(),
             &gd,
         )
@@ -2911,7 +3506,16 @@ mod tests {
         assert_eq!(import.0[0].source_factory_id, "fac-wire");
         assert!((import.0[0].resolved_ipm - 50.0).abs() < 1e-3);
         assert!((import.1 - 70.0).abs() < 0.1, "gap should be ~70, got {}", import.1);
-        assert!(graph.warnings.iter().any(|w| matches!(w, PlanWarning::ImportShort { .. })));
+        let gaps: Vec<f32> = graph
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                PlanWarning::ImportShort { gap_ipm, .. } => Some(*gap_ipm),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gaps.len(), 1, "one gap, not one per way of measuring it: {gaps:?}");
+        assert!((gaps[0] - 70.0).abs() < 0.1, "got {}", gaps[0]);
     }
 
     #[test]
@@ -2919,6 +3523,8 @@ mod tests {
         let gd = GameData::from_bundled().unwrap();
         let mut supply = HashMap::new();
         supply.insert("Desc_OreCopper_C".into(), 100000.0);
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 119.99);
         // Cable @60 needs 120 Wire/min; the source caps a hundredth
         // short of that. A successful raise lands on numbers like this,
         // and "needs 0.0/min more · Raise target" on a plan that
@@ -2931,7 +3537,7 @@ mod tests {
             &supply,
             &[import_spec("Desc_Wire_C", Some("fac-wire"), Some(119.99))],
             &HashMap::new(),
-            &HashMap::new(),
+            &capacity,
             &PlanComputeOptions::default(),
             &gd,
         )
@@ -3051,33 +3657,6 @@ mod tests {
         );
         // Knock-on: the alt pulls water into the raw demand.
         assert!(swapped.raw_demand.contains_key("Desc_Water_C"));
-    }
-
-    #[test]
-    fn import_on_a_target_item_is_ignored() {
-        let gd = GameData::from_bundled().unwrap();
-        let mut supply = HashMap::new();
-        supply.insert("Desc_OreCopper_C".into(), 100000.0);
-        // Cutting the target itself would delete the whole plan; the
-        // spec is ignored and the target still builds here.
-        let graph = compute_plan_graph(
-            "fac-self",
-            &[target("Desc_Cable_C", 60.0)],
-            &unlocked(),
-            None,
-            &supply,
-            &[import_spec("Desc_Cable_C", Some("fac-other"), None)],
-            &HashMap::new(),
-            &HashMap::new(),
-            &PlanComputeOptions::default(),
-            &gd,
-        )
-        .unwrap();
-        assert!(recipe_keys(&graph).contains(&"recipe:Desc_Cable_C"));
-        assert!(
-            !graph.nodes.iter().any(|n| matches!(n, PlanNode::Import { .. })),
-            "no import node for the target"
-        );
     }
 
     #[test]
@@ -3241,6 +3820,8 @@ mod tests {
         let mut alts = HashSet::new();
         alts.insert("Recipe_Alternate_Cable_2_C".to_string());
         let imports = [import_spec("Desc_Wire_C", Some("fac-wire"), Some(10.0))];
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 10.0);
         let graph = compute_plan_graph(
             "fac-self",
             &[target("Desc_Cable_C", 60.0)],
@@ -3249,7 +3830,7 @@ mod tests {
             &HashMap::new(),
             &imports,
             &HashMap::new(),
-            &HashMap::new(),
+            &capacity,
             &PlanComputeOptions::default(),
             &gd,
         )
@@ -3295,5 +3876,587 @@ mod tests {
             })
             .expect("wire import node");
         assert!((wire - 120.0).abs() < 0.5, "the whole draw comes from the import: {wire}");
+    }
+
+    /// A factory with enough ore claimed that nothing in these tests
+    /// warns about raw supply — the mixed-import findings are what they
+    /// are looking at.
+    fn ore_claimed() -> HashMap<String, f32> {
+        let mut supply = HashMap::new();
+        for raw in ["Desc_OreIron_C", "Desc_OreCopper_C", "Desc_Coal_C", "Desc_Stone_C"] {
+            supply.insert(raw.to_string(), 100_000.0);
+        }
+        supply
+    }
+
+    /// Rotor node output, import node ipm, and whether anything is
+    /// being sunk — the three figures the "import instead" offer moves.
+    fn mixed_item_supply(graph: &PlanGraph, item_id: &str) -> (f32, f32, f32) {
+        let local = graph
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                PlanNode::Recipe { item_id: i, output_ipm, .. } if i == item_id => Some(*output_ipm),
+                _ => None,
+            })
+            .sum();
+        let imported = graph
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                PlanNode::Import { item_id: i, ipm, .. } if i == item_id => Some(*ipm),
+                _ => None,
+            })
+            .sum();
+        let sunk = graph
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                PlanNode::Byproduct { item_id: i, surplus_ipm, .. } if i == item_id => {
+                    Some(*surplus_ipm)
+                }
+                _ => None,
+            })
+            .sum();
+        (local, imported, sunk)
+    }
+
+    /// A Motor plant that also builds its own Rotors, taking a producer
+    /// up on an offer of `offered`/min. Motor @2.5 draws 5/min of Rotor.
+    fn motor_plant_importing_rotor(offered: f32, gd: &GameData) -> PlanGraph {
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-iron".to_string(), "Desc_Rotor_C".to_string()), offered);
+        compute_plan_graph(
+            "fac-motor",
+            &[target("Desc_Motor_C", 2.5)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &[
+                import_spec("Desc_Rotor_C", Some("fac-motor"), None),
+                import_spec("Desc_Rotor_C", Some("fac-iron"), None),
+            ],
+            &HashMap::new(),
+            &capacity,
+            &PlanComputeOptions::default(),
+            gd,
+        )
+        .expect("a Motor plant plans")
+    }
+
+    #[test]
+    fn an_offer_short_of_local_demand_shrinks_the_local_line_to_match() {
+        // Taking a 4/min offer against 5/min of demand has to leave the
+        // local line building the 1/min remainder. Supply landing on top
+        // of an unchanged local line is 6.7 against 5 and a sink for the
+        // difference — the plan paying for a surplus its own suggestion
+        // created.
+        let gd = GameData::from_bundled().unwrap();
+        let graph = motor_plant_importing_rotor(4.0, &gd);
+
+        let (local, imported, sunk) = mixed_item_supply(&graph, "Desc_Rotor_C");
+        assert!((local - 1.0).abs() < 0.05, "local builds the remainder, got {local}");
+        assert!((imported - 4.0).abs() < 0.05, "the offer is taken in full, got {imported}");
+        assert!((local + imported - 5.0).abs() < 0.05, "supply must equal demand");
+        assert_eq!(sunk, 0.0, "nothing to sink when supply matches demand");
+        assert!(
+            graph.warnings.is_empty(),
+            "a plan that balances has nothing to report: {:?}",
+            graph.warnings
+        );
+    }
+
+    #[test]
+    fn an_offer_that_covers_the_demand_replaces_the_local_line() {
+        // The other half of the same rule, and the case that hid the
+        // bug: where the producer spares everything, the optimizer drops
+        // the local line on cost alone. The import node still has to
+        // read the 5/min drawn, never the 20/min offered.
+        let gd = GameData::from_bundled().unwrap();
+        let graph = motor_plant_importing_rotor(20.0, &gd);
+
+        let (local, imported, sunk) = mixed_item_supply(&graph, "Desc_Rotor_C");
+        assert_eq!(local, 0.0, "nothing left for the local line to build, got {local}");
+        assert!((imported - 5.0).abs() < 0.05, "the node reads the draw, not the offer: {imported}");
+        assert_eq!(sunk, 0.0, "an offer nobody draws on is headroom, not surplus");
+        assert!(
+            !recipe_keys(&graph).contains(&"recipe:Desc_Rotor_C"),
+            "a fully imported step keeps no machines"
+        );
+        assert!(graph.warnings.is_empty(), "{:?}", graph.warnings);
+    }
+
+    #[test]
+    fn an_import_on_a_target_item_supplies_part_of_its_rate() {
+        // A target's own node offers "import instead" like any other
+        // step, and taking it has to mean something: the factory still
+        // delivers its 60/min, with 20 of it arriving from the source
+        // and 40 built here. What must never happen is the target losing
+        // its local line altogether — that would delete the plan the
+        // user is looking at.
+        let gd = GameData::from_bundled().unwrap();
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-other".to_string(), "Desc_Cable_C".to_string()), 20.0);
+        let graph = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &[import_spec("Desc_Cable_C", Some("fac-other"), None)],
+            &HashMap::new(),
+            &capacity,
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+        let (local, imported, sunk) = mixed_item_supply(&graph, "Desc_Cable_C");
+        assert!((local - 40.0).abs() < 0.5, "the local line builds the remainder, got {local}");
+        assert!((imported - 20.0).abs() < 0.5, "the source covers its share, got {imported}");
+        assert_eq!(sunk, 0.0);
+        assert!(
+            recipe_keys(&graph).contains(&"recipe:Desc_Cable_C"),
+            "the target keeps its local line"
+        );
+        assert!(graph.warnings.is_empty(), "{:?}", graph.warnings);
+    }
+
+    #[test]
+    fn a_source_cap_past_the_producers_spare_is_reported_short() {
+        // Raising a cap is how you move production to the right factory,
+        // and the number typed in still steers the solve. What it cannot
+        // do is stand in for an export the producer never opened: the
+        // link that saves would draw 30/min against 10/min of cover, and
+        // the plan screen has to say so without waiting for Validate.
+        let gd = GameData::from_bundled().unwrap();
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 10.0);
+        let imports = |cap: f32| {
+            [
+                import_spec("Desc_Wire_C", Some("fac-self"), None),
+                import_spec("Desc_Wire_C", Some("fac-wire"), Some(cap)),
+            ]
+        };
+        let over = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &imports(30.0),
+            &HashMap::new(),
+            &capacity,
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+        let gaps: Vec<f32> = over
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                PlanWarning::ImportShort { item_id, gap_ipm, .. } if item_id == "Desc_Wire_C" => {
+                    Some(*gap_ipm)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gaps.len(), 1, "one finding for the one underfed link: {:?}", over.warnings);
+        assert!((gaps[0] - 20.0).abs() < 0.1, "30 drawn against 10 offered, got {}", gaps[0]);
+
+        // The control: a cap the producer can actually cover is not a
+        // finding, however far under the demand it sits.
+        let within = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &imports(10.0),
+            &HashMap::new(),
+            &capacity,
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+        assert!(within.warnings.is_empty(), "{:?}", within.warnings);
+    }
+
+    #[test]
+    fn a_target_that_cannot_be_planned_is_not_also_told_its_export_is_too_big() {
+        // "Iron Ore can't be planned" and "Iron Ore promises more than
+        // it makes" describe the same missing plan, and the second is
+        // advice on a rate the user cannot raise, because there are no
+        // machines behind it to raise. A plannable target beside it
+        // carries the same over-export, and that one must still be
+        // reported — otherwise this test would pass on a build that
+        // dropped the whole warning.
+        let gd = GameData::from_bundled().unwrap();
+        let graph = compute_plan_graph(
+            "fac-self",
+            &[
+                PlanTargetSpec {
+                    item_id: "Desc_OreIron_C".into(),
+                    ipm: 60.0,
+                    export_ipm: Some(200.0),
+                },
+                PlanTargetSpec {
+                    item_id: "Desc_Cable_C".into(),
+                    ipm: 60.0,
+                    export_ipm: Some(200.0),
+                },
+            ],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+
+        let over: Vec<&str> = graph
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                PlanWarning::ExportOverTarget { item_id, .. } => Some(item_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            over,
+            vec!["Desc_Cable_C"],
+            "the whole set, so the ore cannot slip in beside the cable: {:?}",
+            graph.warnings
+        );
+        assert!(
+            graph.warnings.iter().any(|w| matches!(
+                w,
+                PlanWarning::TargetUnplannable { item_id, .. } if item_id == "Desc_OreIron_C"
+            )),
+            "and the ore is still reported, as the one thing it is: {:?}",
+            graph.warnings
+        );
+    }
+
+    #[test]
+    fn a_target_offering_more_export_than_its_rate_says_so() {
+        // A target's rate is the whole of what leaves the factory,
+        // export slice included, so a slice above it is a wish: the
+        // machines are sized for the rate and the links other factories
+        // draw come up short.
+        let gd = GameData::from_bundled().unwrap();
+        let plan_with_export = |export: f32| {
+            compute_plan_graph(
+                "fac-self",
+                &[PlanTargetSpec {
+                    item_id: "Desc_Cable_C".into(),
+                    ipm: 10.0,
+                    export_ipm: Some(export),
+                }],
+                &unlocked(),
+                None,
+                &ore_claimed(),
+                &[],
+                &HashMap::new(),
+                &HashMap::new(),
+                &PlanComputeOptions::default(),
+                &gd,
+            )
+            .unwrap()
+        };
+
+        let over = plan_with_export(30.0);
+        let findings: Vec<&PlanWarning> = over
+            .warnings
+            .iter()
+            .filter(|w| matches!(w, PlanWarning::ExportOverTarget { .. }))
+            .collect();
+        assert_eq!(findings.len(), 1, "one finding per target: {:?}", over.warnings);
+        let PlanWarning::ExportOverTarget { item_id, export_ipm, produced_ipm, .. } = findings[0]
+        else {
+            unreachable!("filtered on the variant");
+        };
+        assert_eq!(item_id, "Desc_Cable_C");
+        assert!((export_ipm - 30.0).abs() < 1e-3, "got {export_ipm}");
+        assert!((produced_ipm - 10.0).abs() < 1e-3, "got {produced_ipm}");
+
+        // The control: a slice the rate covers is the ordinary case and
+        // must stay silent.
+        let within = plan_with_export(10.0);
+        assert!(
+            !within
+                .warnings
+                .iter()
+                .any(|w| matches!(w, PlanWarning::ExportOverTarget { .. })),
+            "{:?}",
+            within.warnings
+        );
+    }
+
+    #[test]
+    fn the_greedy_fallback_splits_a_sourced_target_the_same_way() {
+        // The fallback carries its own copy of the import bookkeeping
+        // and runs whenever the LP fails, so a source row has to mean
+        // the same thing on both paths — a plan that changes shape
+        // because the solver timed out is worse than either answer.
+        let gd = GameData::from_bundled().unwrap();
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-other".to_string(), "Desc_Cable_C".to_string()), 20.0);
+        let graph = compute_plan_graph_greedy(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &[import_spec("Desc_Cable_C", Some("fac-other"), None)],
+            &HashMap::new(),
+            &capacity,
+            &gd,
+        )
+        .expect("the greedy chain plans a sourced target");
+        let (local, imported, sunk) = mixed_item_supply(&graph, "Desc_Cable_C");
+        assert!((local - 40.0).abs() < 0.5, "the local line builds the remainder, got {local}");
+        assert!((imported - 20.0).abs() < 0.5, "the source covers its share, got {imported}");
+        assert_eq!(sunk, 0.0);
+
+        // And the same answer on a local build rate nothing else can
+        // cover: the line grows past the cap, no import node is invented
+        // to justify it, and the breach is the finding — the same
+        // figures the optimizer path reports.
+        let alone = compute_plan_graph_greedy(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &[import_spec("Desc_Wire_C", Some("fac-self"), Some(20.0))],
+            &HashMap::new(),
+            &HashMap::new(),
+            &gd,
+        )
+        .unwrap();
+        let (local, imported, _) = mixed_item_supply(&alone, "Desc_Wire_C");
+        assert!((local - 120.0).abs() < 0.5, "the local line covers it all, got {local}");
+        assert_eq!(imported, 0.0, "no source, so no import node");
+        let breaches = local_cap_breaches(&alone, "Desc_Wire_C");
+        assert_eq!(breaches.len(), 1, "{:?}", alone.warnings);
+        assert!((breaches[0].0 - 20.0).abs() < 0.5, "the cap named is the one typed, got {}", breaches[0].0);
+        assert!((breaches[0].1 - 120.0).abs() < 0.5, "20 asked for, 120 built, got {}", breaches[0].1);
+
+        // The control: a source that can carry the rest, and the cap
+        // binds exactly here too.
+        let mut wire_capacity = HashMap::new();
+        wire_capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 100.0);
+        let sourced = compute_plan_graph_greedy(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &[
+                import_spec("Desc_Wire_C", Some("fac-self"), Some(20.0)),
+                import_spec("Desc_Wire_C", Some("fac-wire"), None),
+            ],
+            &HashMap::new(),
+            &wire_capacity,
+            &gd,
+        )
+        .unwrap();
+        let (local, imported, _) = mixed_item_supply(&sourced, "Desc_Wire_C");
+        assert!((local - 20.0).abs() < 0.5, "the cap binds the local line, got {local}");
+        assert!((imported - 100.0).abs() < 0.5, "the source covers the rest, got {imported}");
+        assert!(sourced.warnings.is_empty(), "{:?}", sourced.warnings);
+    }
+
+    #[test]
+    fn an_item_is_never_short_and_sinking_at_the_same_time() {
+        // Capping a source below the demand is how you hand part of a
+        // step back to the local line, and both halves have to move
+        // together: 2.3 imported, 2.7 built here, 5 in total. Supply
+        // that ignores the local line reports the item short of demand
+        // and sinks a surplus of it in the same breath, for the same
+        // 1.7/min.
+        let gd = GameData::from_bundled().unwrap();
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-iron".to_string(), "Desc_Rotor_C".to_string()), 4.0);
+        let graph = compute_plan_graph(
+            "fac-motor",
+            &[target("Desc_Motor_C", 2.5)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &[
+                import_spec("Desc_Rotor_C", Some("fac-motor"), None),
+                import_spec("Desc_Rotor_C", Some("fac-iron"), Some(2.3)),
+            ],
+            &HashMap::new(),
+            &capacity,
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+        let (local, imported, sunk) = mixed_item_supply(&graph, "Desc_Rotor_C");
+        assert!((imported - 2.3).abs() < 0.05, "the cap is honoured, got {imported}");
+        assert!((local - 2.7).abs() < 0.05, "the local line takes the rest, got {local}");
+        assert_eq!(sunk, 0.0, "nothing is spare when supply matches demand");
+        assert!(graph.warnings.is_empty(), "nothing is short either: {:?}", graph.warnings);
+    }
+
+    #[test]
+    fn a_local_build_rate_is_not_lost_when_the_refinement_budget_trips() {
+        // Pass 0 always solves with an empty external-supply map, so a
+        // rule carried only by that map has no say on the first solve —
+        // and on a plan big enough to spend its budget, the first solve
+        // is the one rendered. That is a local build rate that does
+        // nothing, on exactly the plans big enough to need one.
+        //
+        // A bound the solve carries holds on every pass. It cannot
+        // conjure the other 100/min out of a source pass 0 has not
+        // reserved yet, so the line still covers the demand — but the
+        // number the user typed reaches the screen as a finding instead
+        // of vanishing.
+        let gd = GameData::from_bundled().unwrap();
+        let mut capacity = HashMap::new();
+        capacity.insert(("fac-wire".to_string(), "Desc_Wire_C".to_string()), 100.0);
+        let imports = [
+            import_spec("Desc_Wire_C", Some("fac-self"), Some(20.0)),
+            import_spec("Desc_Wire_C", Some("fac-wire"), None),
+        ];
+        let tripped = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &imports,
+            &HashMap::new(),
+            &capacity,
+            &PlanComputeOptions { include_sam: false, solver_budget_ms: 0 },
+            &gd,
+        )
+        .unwrap();
+        let breaches = local_cap_breaches(&tripped, "Desc_Wire_C");
+        assert_eq!(breaches.len(), 1, "the cap it could not keep is reported: {:?}", tripped.warnings);
+        assert!((breaches[0].0 - 20.0).abs() < 0.5, "the cap named is the one typed, got {}", breaches[0].0);
+        assert!((breaches[0].1 - 120.0).abs() < 0.5, "20 asked for, 120 built, got {}", breaches[0].1);
+
+        // The control: the same plan with a budget to converge in keeps
+        // the cap outright and reports nothing, so the assertion above
+        // is reading the budget trip and not the cap itself.
+        let converged = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &imports,
+            &HashMap::new(),
+            &capacity,
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+        let (local, imported, _) = mixed_item_supply(&converged, "Desc_Wire_C");
+        assert!((local - 20.0).abs() < 0.5, "the cap binds, got {local}");
+        assert!((imported - 100.0).abs() < 0.5, "got {imported}");
+        assert!(converged.warnings.is_empty(), "{:?}", converged.warnings);
+    }
+
+    #[test]
+    fn a_local_build_rate_bounds_the_lines_that_make_the_item_not_what_falls_out_of_others() {
+        // The bound is computed over a filtered set — the recipes whose
+        // PRIMARY output is the capped item — and nothing else pins that
+        // filter's boundary. Silica is the pair that tests it: its own
+        // recipe makes it, and the Alumina Solution recipe drops it out
+        // as a byproduct on the way to aluminium.
+        //
+        // Counting the byproduct would steer the mix away from Alumina
+        // Solution because of something that merely falls out of it,
+        // which is not what "build 20 Silica here" says.
+        let gd = GameData::from_bundled().unwrap();
+        let mut supply = HashMap::new();
+        for raw in ["Desc_OreBauxite_C", "Desc_Coal_C", "Desc_Water_C", "Desc_RawQuartz_C"] {
+            supply.insert(raw.to_string(), 100_000.0);
+        }
+        let silica_gaps = |graph: &PlanGraph| -> Vec<f32> {
+            graph
+                .warnings
+                .iter()
+                .filter_map(|w| match w {
+                    PlanWarning::ImportShort { item_id, gap_ipm, .. }
+                        if item_id == "Desc_Silica_C" =>
+                    {
+                        Some(*gap_ipm)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Silica capped at zero, and the only Silica in the plan is what
+        // the aluminium chain drops out.
+        let byproduct_only = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_AluminumScrap_C", 60.0)],
+            &unlocked(),
+            None,
+            &supply,
+            &[import_spec("Desc_Silica_C", Some("fac-self"), Some(0.0))],
+            &HashMap::new(),
+            &HashMap::new(),
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+        // Without these two, the assertion below passes over a plan that
+        // never made any Silica at all and measures nothing.
+        assert!(
+            chosen_recipes(&byproduct_only).contains(&"Recipe_AluminaSolution_C"),
+            "the byproduct's producer has to be in the mix: {:?}",
+            chosen_recipes(&byproduct_only)
+        );
+        let (_, _, byproduct_silica) = mixed_item_supply(&byproduct_only, "Desc_Silica_C");
+        assert!(
+            byproduct_silica > REPORTABLE_IPM,
+            "and it has to actually drop Silica out, got {byproduct_silica}"
+        );
+        assert!(
+            silica_gaps(&byproduct_only).is_empty(),
+            "a cap of zero must not count what falls out of another line: {:?}",
+            byproduct_only.warnings
+        );
+
+        assert!(
+            !chosen_recipes(&byproduct_only).contains(&"Recipe_Silica_C"),
+            "and no Silica line of its own, or the exemption is not what is being read: {:?}",
+            chosen_recipes(&byproduct_only)
+        );
+
+        // The control on the other side of the boundary. It uses Wire
+        // rather than Silica on purpose: capping Silica cannot be made
+        // to bind while the aluminium chain is available, because the
+        // demand is met from the byproduct — which is the first half's
+        // finding, so it cannot also serve as its control. Wire has one
+        // route and no byproduct source, so a change that stopped
+        // counting primary output goes red here.
+        let made_here = compute_plan_graph(
+            "fac-self",
+            &[target("Desc_Cable_C", 60.0)],
+            &unlocked(),
+            None,
+            &ore_claimed(),
+            &[import_spec("Desc_Wire_C", Some("fac-self"), Some(20.0))],
+            &HashMap::new(),
+            &HashMap::new(),
+            &PlanComputeOptions::default(),
+            &gd,
+        )
+        .unwrap();
+        let breaches = local_cap_breaches(&made_here, "Desc_Wire_C");
+        assert_eq!(breaches.len(), 1, "the cap binds its own line: {:?}", made_here.warnings);
+        assert!((breaches[0].0 - 20.0).abs() < 0.5, "the cap named is the one typed, got {}", breaches[0].0);
+        assert!((breaches[0].1 - 120.0).abs() < 0.5, "20 allowed against 120 built, got {}", breaches[0].1);
     }
 }

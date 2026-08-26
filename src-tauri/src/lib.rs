@@ -262,6 +262,79 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
+/// One monitor's bounds in logical pixels — the same units
+/// `WindowGeometry` is stored in. Kept separate from `tauri::Monitor`
+/// (which reports physical pixels and needs a live window handle to
+/// ask for) so `clamp_to_available_monitor` stays plain data in, plain
+/// data out, and is testable with no window at all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MonitorRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// Divides one monitor's physical bounds down to logical pixels. Pulled
+/// out of `From<&tauri::Monitor>` below so the division itself is
+/// testable at more than one scale factor — `tauri::Monitor` has no
+/// public constructor, so a test can't build one to exercise the
+/// `From` impl directly.
+fn physical_to_logical_rect(x: f64, y: f64, width: f64, height: f64, scale: f64) -> MonitorRect {
+    MonitorRect {
+        x: x / scale,
+        y: y / scale,
+        width: width / scale,
+        height: height / scale,
+    }
+}
+
+impl From<&tauri::Monitor> for MonitorRect {
+    fn from(monitor: &tauri::Monitor) -> Self {
+        physical_to_logical_rect(
+            monitor.position().x as f64,
+            monitor.position().y as f64,
+            monitor.size().width as f64,
+            monitor.size().height as f64,
+            monitor.scale_factor(),
+        )
+    }
+}
+
+/// Moves `(x, y)` so the `width`×`height` rect it anchors lands fully
+/// within one of `monitors`. A saved position can outlive the monitor
+/// arrangement it was saved on — unplug a display, or move a window
+/// past the edge of one that later shrinks — and macOS never
+/// composites a window positioned beyond every current display, so the
+/// only way out used to be killing the app and hand-editing the
+/// geometry file.
+///
+/// Picks the monitor whose bounds contain `(x, y)` when one exists —
+/// the display the rect was saved on, still there — otherwise falls
+/// back to `monitors[0]`, which is what happens when that display is
+/// gone. Only repositions, never shrinks the rect: a window wider than
+/// every current monitor still lands fully on-screen at that monitor's
+/// origin rather than disappearing again.
+fn clamp_to_available_monitor(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    monitors: &[MonitorRect],
+) -> (f64, f64) {
+    let Some(target) = monitors
+        .iter()
+        .find(|m| x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + m.height)
+        .or_else(|| monitors.first())
+    else {
+        return (x, y);
+    };
+
+    let max_x = target.x + (target.width - width).max(0.0);
+    let max_y = target.y + (target.height - height).max(0.0);
+    (x.clamp(target.x, max_x), y.clamp(target.y, max_y))
+}
+
 /// Applies the saved geometry to the main window: position first
 /// (always), then the floating size, then maximized/fullscreen on top if
 /// applicable. Position has to go first — `maximize()`/`set_fullscreen()`
@@ -285,14 +358,32 @@ fn restore_main_window_geometry(app: &tauri::AppHandle) {
         return;
     };
 
+    let monitors: Vec<MonitorRect> = match window.available_monitors() {
+        Ok(monitors) => monitors.iter().map(MonitorRect::from).collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "enumerating available monitors");
+            Vec::new()
+        }
+    };
+    let (x, y) = clamp_to_available_monitor(
+        geometry.x,
+        geometry.y,
+        geometry.width,
+        geometry.height,
+        &monitors,
+    );
+
     // Seed the cache before the restore calls below run, so a close
     // while still maximized/fullscreen this same run has the real
     // floating rect to fall back on rather than falling all the way
     // back to a live (screen-filling) read — see `FloatingGeometryCache`.
+    // Uses the clamped position: if the saved rect landed off every
+    // current monitor, the cache should remember where the window
+    // actually ends up, not where it used to be.
     *app.state::<FloatingGeometryCache>().0.lock().unwrap() =
-        Some((geometry.x, geometry.y, geometry.width, geometry.height));
+        Some((x, y, geometry.width, geometry.height));
 
-    if let Err(e) = window.set_position(LogicalPosition::new(geometry.x, geometry.y)) {
+    if let Err(e) = window.set_position(LogicalPosition::new(x, y)) {
         tracing::warn!(error = %e, "restoring main window position");
     }
     if geometry.width > 0.0 && geometry.height > 0.0 {
@@ -412,5 +503,71 @@ fn save_main_window_geometry(app: &tauri::AppHandle) {
             }
         }
         Err(e) => tracing::warn!(error = %e, "serializing main window geometry"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(x: f64, y: f64, width: f64, height: f64) -> MonitorRect {
+        MonitorRect { x, y, width, height }
+    }
+
+    #[test]
+    fn converts_physical_to_logical_at_a_1x_scale_factor() {
+        // Unscaled (a non-Retina display): logical pixels equal physical.
+        let rect = physical_to_logical_rect(100.0, 50.0, 1920.0, 1080.0, 1.0);
+        assert_eq!(rect, MonitorRect { x: 100.0, y: 50.0, width: 1920.0, height: 1080.0 });
+    }
+
+    #[test]
+    fn converts_physical_to_logical_at_a_2x_scale_factor() {
+        // Retina: every physical pixel value halves.
+        let rect = physical_to_logical_rect(3856.0, 152.0, 3840.0, 2160.0, 2.0);
+        assert_eq!(rect, MonitorRect { x: 1928.0, y: 76.0, width: 1920.0, height: 1080.0 });
+    }
+
+    #[test]
+    fn passes_a_rect_already_on_an_available_monitor_through_unchanged() {
+        let monitors = [monitor(0.0, 0.0, 1920.0, 1080.0)];
+        let (x, y) = clamp_to_available_monitor(100.0, 100.0, 800.0, 600.0, &monitors);
+        assert_eq!((x, y), (100.0, 100.0));
+    }
+
+    #[test]
+    fn clamps_a_rect_saved_on_a_monitor_that_no_longer_exists() {
+        // The exact rect from the report: x 2401, y -53, 1920x1080,
+        // saved on a second monitor that's since been unplugged,
+        // leaving only the primary at (0,0,1920,1080).
+        let monitors = [monitor(0.0, 0.0, 1920.0, 1080.0)];
+        let (x, y) = clamp_to_available_monitor(2401.0, -53.0, 1920.0, 1080.0, &monitors);
+        assert_eq!((x, y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn clamps_to_the_monitor_the_rects_corner_actually_sits_on() {
+        // Two monitors side by side; the saved corner sits on the
+        // second one, so a naive "always monitors[0]" fallback would
+        // clamp against the wrong bounds.
+        let monitors = [monitor(0.0, 0.0, 1920.0, 1080.0), monitor(1920.0, 0.0, 1280.0, 1024.0)];
+        let (x, y) = clamp_to_available_monitor(2900.0, 900.0, 1280.0, 1024.0, &monitors);
+        assert_eq!((x, y), (1920.0, 0.0));
+    }
+
+    #[test]
+    fn positions_at_the_monitor_origin_when_no_monitor_is_wide_enough() {
+        // Never shrinks the rect — a window wider than every current
+        // monitor still lands fully reachable at that monitor's
+        // origin rather than staying partly off-screen.
+        let monitors = [monitor(0.0, 0.0, 1024.0, 768.0)];
+        let (x, y) = clamp_to_available_monitor(500.0, 500.0, 1920.0, 1080.0, &monitors);
+        assert_eq!((x, y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn leaves_the_rect_untouched_when_there_are_no_monitors_to_check_against() {
+        let (x, y) = clamp_to_available_monitor(2401.0, -53.0, 1920.0, 1080.0, &[]);
+        assert_eq!((x, y), (2401.0, -53.0));
     }
 }

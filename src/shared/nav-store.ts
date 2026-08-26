@@ -25,6 +25,12 @@ interface NavState {
   pendingRoute: string | null;
   goTo: (route: string) => void;
   takePendingRoute: () => string | null;
+  /** Item id the map should isolate on its next mount, or null. */
+  pendingMapResourceFilter: string | null;
+  /** Ask the map to show only this resource when it next opens. */
+  focusMapResource: (itemId: string) => void;
+  /** Atomic read + clear, same as the other pending intents. */
+  takePendingMapResourceFilter: () => string | null;
 }
 
 export const useNavStore = create<NavState>((set, get) => ({
@@ -41,6 +47,13 @@ export const useNavStore = create<NavState>((set, get) => ({
     const r = get().pendingRoute;
     if (r) set({ pendingRoute: null });
     return r;
+  },
+  pendingMapResourceFilter: null,
+  focusMapResource: (itemId) => set({ pendingMapResourceFilter: itemId }),
+  takePendingMapResourceFilter: () => {
+    const id = get().pendingMapResourceFilter;
+    if (id) set({ pendingMapResourceFilter: null });
+    return id;
   },
 }));
 
@@ -69,4 +82,16 @@ export function openPlanDesigner(factoryId: string, firstRun = false) {
   planIntent.planFirstRun = firstRun;
   useNavStore.getState().selectFactory(factoryId);
   useNavStore.getState().goTo("plan");
+}
+
+/**
+ * Open the map isolated to one resource, from anywhere a plan already
+ * knows which item is short (a factory card's shortfall row, "show me
+ * where this is"). Bundles the intent with the route change so a
+ * caller can't set one without the other and leave the map opening
+ * unfiltered.
+ */
+export function focusMapOnResource(itemId: string) {
+  useNavStore.getState().focusMapResource(itemId);
+  useNavStore.getState().goTo("map");
 }

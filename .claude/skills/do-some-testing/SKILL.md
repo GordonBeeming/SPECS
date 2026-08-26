@@ -47,6 +47,23 @@ Wear the UX designer's hat the whole way through, not as a pass at the end. You'
 
 **Report; don't fix.** Don't touch app code, don't patch data, don't tidy something on the way past. A trivial-looking fix is still separate work with its own plan.
 
+**A timed state can expire inside your own round trip.** Anything that changes on a clock — an armed confirm button, a toast, a transient highlight, a debounce — has a window measured in seconds, and click-then-query over the MCP bridge is two round trips that routinely take longer than that. Do it the slow way and you sample the state *after* it reverted, then write up a working control as dead.
+
+So never split an interaction and its observation across two calls when a timer is involved. Either drive and read in one `webview_execute_js` evaluation, or instrument it and read the log afterwards:
+
+```js
+window.__log = [];
+const t0 = Date.now();
+button.click();
+const tick = () => window.__log.push({ ms: Date.now() - t0, armed: !!document.querySelector(SELECTOR) });
+tick();
+for (let i = 1; i <= 10; i++) setTimeout(tick, i * 500);
+```
+
+Then read `window.__log` on the next call. It gives you the whole timeline — when the state appeared, how long it lasted, when it went — instead of one sample of unknown timing. That timeline is also the finding: "arms at 502 ms, gone by 3502 ms" is a filed issue; "the button does nothing" is a wrong one.
+
+The wider rule, because this is not only about timers: **before filing a control as broken, prove your observation could have seen it working.** A harness slower than the behaviour it measures produces a confident, specific, wrong bug report — and everything downstream of it inherits the error.
+
 **Say what worked.** A report that's only complaints is less useful than one that also names the two screens that got it right — those are the pattern everything else should be measured against, and they're easy to lose.
 
 **The app's data is the source of truth.** Plan with the app's numbers even where you know the game disagrees, then record the discrepancy. Those gaps are half of what a session is for.

@@ -1,4 +1,5 @@
 import { Icon } from "@/shared/ui/Icon";
+import { FLOW_EPS } from "@/shared/format/rates";
 import type { FactoryLedger } from "../types";
 
 interface FactoryLedgerTableProps {
@@ -7,10 +8,29 @@ interface FactoryLedgerTableProps {
 }
 
 export function FactoryLedgerTable({ ledger, itemNames }: FactoryLedgerTableProps) {
-  if (ledger.flows.length === 0) {
+  // A flow that nets to ~zero is fully consumed internally — real
+  // ledger context, but not a product or a shortfall, and listing it
+  // alongside ones that are is what sent an intermediate (Iron Ingot
+  // +0.0/min) to a factory card reading as though it were exported.
+  //
+  // Node and link supply are exempt, because `netPerMinute` counts
+  // machines only. Water wells bound before any water-using machine
+  // exists net to zero while delivering 300/min, and that row is the
+  // only place the bound supply is visible at all — the backend adds
+  // it to the ledger for exactly that reason.
+  const visibleFlows = ledger.flows.filter(
+    (f) =>
+      Math.abs(f.netPerMinute) > FLOW_EPS ||
+      (f.fromNodesPerMinute ?? 0) > FLOW_EPS ||
+      (f.fromLinksPerMinute ?? 0) > FLOW_EPS,
+  );
+
+  if (visibleFlows.length === 0) {
     return (
       <div className="rounded-md border border-dashed border-border p-4 text-sm text-fg-muted">
-        No flows yet. Add a machine above and the per-item ledger will appear here.
+        {ledger.flows.length === 0
+          ? "No flows yet. Add a machine above and the per-item ledger will appear here."
+          : "Every item here balances out exactly — nothing produced without a use, nothing short."}
       </div>
     );
   }
@@ -28,7 +48,7 @@ export function FactoryLedgerTable({ ledger, itemNames }: FactoryLedgerTableProp
           </tr>
         </thead>
         <tbody className="divide-y divide-border">
-          {ledger.flows.map((flow) => {
+          {visibleFlows.map((flow) => {
             const name = flow.itemName || itemNames.get(flow.itemId) || flow.itemId;
             const surplus = flow.netPerMinute > 0.001;
             // Incoming links cover machine deficits — only what's left

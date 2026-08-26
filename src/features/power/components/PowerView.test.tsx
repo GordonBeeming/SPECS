@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -31,7 +31,10 @@ beforeEach(() => {
   ]);
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 describe("<PowerView />", () => {
   it("nudges the user to open a playthrough when none is active", async () => {
@@ -986,5 +989,148 @@ describe("<PowerView />", () => {
     // the ordinary placeholders here and pass a test that only asserted
     // the enabled state.
     expect(screen.queryByPlaceholderText("Pick a generator…")).toBeNull();
+  });
+
+  it("deletes every row in a duplicate group on confirm, not just the first", async () => {
+    // This table's delete used to hand-roll its own two-click arm/confirm
+    // rather than using `ConfirmDeleteButton`, so it inherited none of
+    // that component's fix — including that it deletes a whole *group*
+    // in one confirm, which this pins now that it goes through the
+    // shared component.
+    vi.spyOn(playthroughApi, "current").mockResolvedValue({
+      id: "p",
+      displayName: "Run",
+      gameVersion: "1.1",
+      createdAt: "2026-05-10T00:00:00Z",
+      currentTier: 0,
+      currentMilestoneProgress: 0,
+    });
+    vi.spyOn(factoryApi, "list").mockResolvedValue([
+      {
+        id: "iron",
+        name: "Iron Works",
+        worldX: 0,
+        worldY: 0,
+        createdAt: "2026-05-10T00:00:00Z",
+        updatedAt: "2026-05-10T00:00:00Z",
+        machineCount: 6,
+      },
+    ]);
+    const row = (id: string) => ({
+      id,
+      factoryId: "iron",
+      generatorId: "Build_GeneratorBiomass_C",
+      fuelItemId: "Desc_Leaves_C",
+      count: 4,
+      clockPct: 100,
+      createdAt: "2026-05-10T00:00:00Z",
+      updatedAt: "2026-05-10T00:00:00Z",
+    });
+    vi.spyOn(powerApi, "list").mockResolvedValue([row("g1"), row("g2")]);
+    vi.spyOn(powerApi, "listAll").mockResolvedValue([]);
+    vi.spyOn(powerApi, "balance").mockResolvedValue({
+      factoryId: "iron",
+      generatedMw: 40,
+      consumedMw: 24,
+      netMw: 16,
+      fuelFlows: [],
+    });
+    vi.spyOn(powerApi, "listBalances").mockResolvedValue([
+      { factoryId: "iron", generatedMw: 40, consumedMw: 24, netMw: 16, fuelFlows: [] },
+    ]);
+    const remove = vi.spyOn(powerApi, "remove").mockResolvedValue(undefined);
+
+    renderWithProviders(<PowerView />);
+    await screen.findByText("8");
+
+    // Both clicks go through `userEvent`, which dispatches a real
+    // pointerdown ahead of the click — `fireEvent.click` never fires
+    // one, so the outside-click listener the confirming click has to
+    // run past never runs in a test built from it. Landing the
+    // confirming click on the icon (a descendant of the button, not
+    // the button itself) is what makes the test sensitive to that
+    // listener requiring `contains()` rather than exact identity.
+    const user = userEvent.setup();
+    const deleteButton = screen.getByRole("button", { name: "Remove generator" });
+    await user.click(deleteButton);
+    const icon = deleteButton.querySelector("svg");
+    if (!icon) throw new Error("expected the armed button to render its icon");
+    await user.click(icon);
+
+    await waitFor(() => {
+      expect(remove).toHaveBeenCalledWith("g1");
+      expect(remove).toHaveBeenCalledWith("g2");
+    });
+    expect(remove).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the delete armed well past 3 seconds instead of auto-disarming", async () => {
+    // The positive control for dropping this table's own duplicate of
+    // the auto-disarm timer already removed from `ConfirmDeleteButton`
+    // itself.
+    vi.spyOn(playthroughApi, "current").mockResolvedValue({
+      id: "p",
+      displayName: "Run",
+      gameVersion: "1.1",
+      createdAt: "2026-05-10T00:00:00Z",
+      currentTier: 5,
+      currentMilestoneProgress: 0,
+    });
+    vi.spyOn(factoryApi, "list").mockResolvedValue([
+      {
+        id: "f1",
+        name: "Coal Power Plant",
+        worldX: 0,
+        worldY: 0,
+        createdAt: "2026-05-10T00:00:00Z",
+        updatedAt: "2026-05-10T00:00:00Z",
+        machineCount: 0,
+      },
+    ]);
+    vi.spyOn(powerApi, "list").mockResolvedValue([
+      {
+        id: "g1",
+        factoryId: "f1",
+        generatorId: "Build_GeneratorCoal_C",
+        fuelItemId: "Desc_Coal_C",
+        count: 4,
+        clockPct: 100,
+        createdAt: "2026-05-10T00:00:00Z",
+        updatedAt: "2026-05-10T00:00:00Z",
+      },
+    ]);
+    vi.spyOn(powerApi, "listAll").mockResolvedValue([]);
+    vi.spyOn(powerApi, "balance").mockResolvedValue({
+      factoryId: "f1",
+      generatedMw: 300,
+      consumedMw: 60,
+      netMw: 240,
+      fuelFlows: [],
+    });
+    vi.spyOn(powerApi, "listBalances").mockResolvedValue([
+      { factoryId: "f1", generatedMw: 300, consumedMw: 60, netMw: 240, fuelFlows: [] },
+    ]);
+    const remove = vi.spyOn(powerApi, "remove").mockResolvedValue(undefined);
+
+    renderWithProviders(<PowerView />);
+    const deleteButton = await screen.findByRole("button", { name: "Remove generator" });
+
+    // Fake timers from here on, so a reintroduced auto-disarm schedules
+    // against the faked clock instead of a real one — advancing it
+    // afterwards is instant and deterministic, unlike the real 3.2s
+    // sleep this replaces. Enabled only after the async data load above,
+    // which still needs real timers to resolve.
+    vi.useFakeTimers();
+    act(() => {
+      fireEvent.click(deleteButton);
+    });
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    vi.useRealTimers();
+
+    expect(screen.getByRole("button", { name: "Remove generator" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Click again to confirm");
+    expect(remove).not.toHaveBeenCalled();
   });
 });

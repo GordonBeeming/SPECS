@@ -112,6 +112,93 @@ afterEach(() => {
   useNavStore.setState({ pendingFactoryId: null });
 });
 
+describe("<PlanDesignerView /> — the first-product prompt", () => {
+  it("dismisses on 'Skip for now', keeping the factory with an empty plan", async () => {
+    // A Coal Power Station makes power and no item at all, so OK and
+    // Delete used to be the only two exits.
+    const user = userEvent.setup();
+    renderPlan();
+
+    expect(await screen.findByRole("dialog", { name: /what should .* make/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+
+    expect(
+      screen.queryByRole("dialog", { name: /what should .* make/i }),
+    ).not.toBeInTheDocument();
+    // Skipping isn't deleting — the header (name, Delete, Back) is
+    // still the same factory's.
+    expect(screen.getByText("Iron Works")).toBeInTheDocument();
+  });
+
+  it("re-arms once a product has landed and the plan is cleared back to empty", async () => {
+    // Skip alone (the test above) never re-shows the prompt on its
+    // own — the positive control here is that it stays gone right
+    // after a product lands, and only returns once the plan is
+    // genuinely empty again, not just because targets changed at all.
+    vi.spyOn(libraryApi, "items").mockResolvedValue([
+      { id: "Desc_Coal_C", name: "Coal", category: "raw", stackSize: 100, isFluid: false },
+      { id: "Desc_IronPlate_C", name: "Iron Plate", category: "part", stackSize: 300, isFluid: false },
+    ]);
+    vi.spyOn(libraryApi, "recipes").mockResolvedValue([
+      {
+        id: "Recipe_IronPlate_C",
+        name: "Iron Plate",
+        buildingId: "Desc_ConstructorMk1_C",
+        isAlt: false,
+        unlockTier: 0,
+        cycleSeconds: 6,
+        inputs: [{ itemId: "Desc_IronIngot_C", perMinute: 30 }],
+        outputs: [{ itemId: "Desc_IronPlate_C", perMinute: 20 }],
+      },
+    ]);
+    vi.spyOn(plannerApi, "listItemTiers").mockResolvedValue([
+      { itemId: "Desc_Coal_C", tier: 0, standardTier: 0 },
+      { itemId: "Desc_IronPlate_C", tier: 0, standardTier: 0 },
+    ]);
+    // The add below is removed again well inside the 250ms debounce, so
+    // this compute is expected to be cancelled rather than resolved —
+    // mocked anyway so a timing fluke can't fall through to a real
+    // Tauri call.
+    vi.spyOn(plannerApi, "computePlan").mockResolvedValue({
+      kind: "ok",
+      graph: {
+        nodes: [],
+        edges: [],
+        totalMachines: 0,
+        totalPowerMw: 0,
+        extractorCount: 0,
+        extractorPowerMw: 0,
+        rawDemand: {},
+        warnings: [],
+        samForced: false,
+        uncollectedAlts: [],
+        existingProducers: [],
+      },
+    });
+
+    const user = userEvent.setup();
+    renderPlan();
+
+    await user.click(await screen.findByRole("button", { name: "Skip for now" }));
+    expect(
+      screen.queryByRole("dialog", { name: /what should .* make/i }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByText("Add product"));
+    await user.click(await screen.findByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: /Iron Plate/ }));
+    await user.click(screen.getByLabelText("Confirm adding Iron Plate"));
+    expect(
+      screen.queryByRole("dialog", { name: /what should .* make/i }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByLabelText("Remove Iron Plate"));
+    expect(
+      await screen.findByRole("dialog", { name: /what should .* make/i }),
+    ).toBeInTheDocument();
+  });
+});
+
 describe("<PlanDesignerView /> — Add power", () => {
   it("opens the generator panel in place instead of navigating out of the factory", async () => {
     // Getting back from the app-level Power screen meant Map → find the

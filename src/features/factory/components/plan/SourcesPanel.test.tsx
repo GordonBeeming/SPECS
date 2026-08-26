@@ -577,6 +577,115 @@ describe("<SourcesPanel /> — topping up a source already in the list", () => {
   });
 });
 
+describe("<SourcesPanel /> — a raised cap the exporter can't actually cover", () => {
+  // The solver treats a raised cap as arriving in full, so
+  // unassignedIpm goes quiet about the gap even though the exporter
+  // only has 10/min really spare — this reads the real figure from
+  // the offer query instead of trusting the graph's own (wrong) 0.
+  function underfedOffer() {
+    return offersOf({ producedIpm: 10, exportIpm: 10, drawnIpm: 10, remainingIpm: 0, spareIpm: 0 });
+  }
+  function underfedProps() {
+    return {
+      ...baseProps(),
+      totalIpm: 30,
+      localIpm: 0,
+      sources: [{ itemId: ITEM, sourceFactoryId: exporter.id, ipmCap: 30 }],
+      allocations: [{ sourceFactoryId: exporter.id, resolvedIpm: 30 }],
+      unassignedIpm: 0,
+    };
+  }
+
+  it("offers Raise target even though unassignedIpm reads zero", async () => {
+    vi.spyOn(plannerApi, "listExportOffers").mockResolvedValue(underfedOffer());
+    renderWithProviders(<SourcesPanel {...underfedProps()} />);
+
+    expect(await screen.findByText("Needs 30/min more")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /raise target/i })).toBeInTheDocument();
+  });
+
+  it("asks the exporter for the cap's own value, not the graph's resolved amount", async () => {
+    vi.spyOn(plannerApi, "listExportOffers").mockResolvedValue(underfedOffer());
+    const raise = vi.spyOn(plannerApi, "raiseExportTarget").mockResolvedValue({
+      factoryId: exporter.id,
+      factoryName: exporter.name,
+      itemId: ITEM,
+      itemName: "Copper Ingot",
+      previousTargetIpm: 10,
+      newTargetIpm: 30,
+      previousExportIpm: 10,
+      newExportIpm: 30,
+      remainingIpm: 30,
+      introducedWarnings: [],
+      worsenedWarnings: [],
+    });
+
+    const user = userEvent.setup();
+    renderWithProviders(<SourcesPanel {...underfedProps()} />);
+    await user.click(await screen.findByRole("button", { name: /raise target/i }));
+
+    expect(raise).toHaveBeenCalledWith(exporter.id, ITEM, 30, home.id);
+  });
+
+  it("names the row's own cap as the gap, not what it's currently sending", async () => {
+    // The general sentence asserts supplying + gapIpm = needed,
+    // true outside capOverSupply but not inside it. Here needed = the
+    // 30/min cap and supplying is also 30 (what the graph resolved
+    // against that same bad cap) — the general sentence would print
+    // "30 + 30" for a 30/min ask, exactly the batch's own fixture.
+    vi.spyOn(plannerApi, "listExportOffers").mockResolvedValue(underfedOffer());
+    renderWithProviders(<SourcesPanel {...underfedProps()} />);
+
+    expect(await screen.findByRole("button", { name: /raise target/i })).toHaveAttribute(
+      "title",
+      "Raise Copper Works's Copper Ingot export to 30/min — this row's own cap already asks for 30/min more than it can send",
+    );
+  });
+
+  it("says why 'Remove local production' isn't the next step yet, versus once it genuinely is", async () => {
+    // Both states of the same tooltip in one test — the "not yet"
+    // wording only means something next to the ordinary one it
+    // replaces once the source actually covers the total.
+    const props = () => ({
+      ...baseProps(),
+      totalIpm: 30,
+      localIpm: 10,
+      sources: [
+        { itemId: ITEM, sourceFactoryId: home.id, ipmCap: null },
+        { itemId: ITEM, sourceFactoryId: exporter.id, ipmCap: 30 },
+      ],
+      allocations: [{ sourceFactoryId: exporter.id, resolvedIpm: 30 }],
+      unassignedIpm: 0,
+    });
+
+    vi.spyOn(plannerApi, "listExportOffers").mockResolvedValue(underfedOffer());
+    const { unmount } = renderWithProviders(<SourcesPanel {...props()} />);
+    // The button renders before the offers query settles — the title
+    // itself has to be awaited, not just the button's presence, or
+    // this reads the pre-load state where nothing contradicts the cap.
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Remove local production" })).toHaveAttribute(
+        "title",
+        expect.stringContaining("Raise the source's target first"),
+      ),
+    );
+    unmount();
+
+    // Nothing else draws from it this time — the full 30/min export
+    // slice is free, genuinely covering the row's 30/min cap.
+    vi.spyOn(plannerApi, "listExportOffers").mockResolvedValue(
+      offersOf({ producedIpm: 30, exportIpm: 30, drawnIpm: 0, remainingIpm: 30, spareIpm: 30 }),
+    );
+    renderWithProviders(<SourcesPanel {...props()} />);
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Remove local production" })).toHaveAttribute(
+        "title",
+        "Stop building this here; imports cover everything",
+      ),
+    );
+  });
+});
+
 describe("<SourcesPanel /> — the running cost of a re-scale", () => {
   it("tallies every raise and the gaps they left open", () => {
     vi.spyOn(plannerApi, "listExportOffers").mockResolvedValue([]);
