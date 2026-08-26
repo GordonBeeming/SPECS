@@ -1011,6 +1011,14 @@ export function MapView() {
     const catalog = items.data;
     if (!itemId || !catalog || playthroughId === null) return;
     pendingResourceFilterRef.current = null;
+    // Water is the exception the filter cannot serve: there are no
+    // water nodes to isolate down to, so filtering to it can only ever
+    // produce an empty map. The shortfall is answered by placing
+    // extractors, so arm that instead and leave the filter alone.
+    if (itemId === WATER_ITEM_ID) {
+      setPlacingWater(true);
+      return;
+    }
     // Built from the full raw catalogue, not resourceTypes (below) —
     // resourceTypes only lists ids that actually have a node placed on
     // this map, and water has none at all (it's free-placed extractors,

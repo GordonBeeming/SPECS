@@ -1157,26 +1157,23 @@ describe("<MapView /> — taking a pending resource-filter intent from another s
     await waitFor(() => expect(renderedMarkerIds(container)).toEqual(["n-iron"]));
   });
 
-  it("leaves the map showing nothing, not everything, for a resource with no placed nodes", async () => {
-    // Isolating to water — zero nodes exist for it by construction —
-    // is the case a hidden set built from resourceTypes (nodes actually
-    // on the map) gets wrong: water is never in that list, so "hide
-    // everything except water" would find nothing to exclude and leave
-    // every other resource showing. Built from the full raw catalogue
-    // instead, every other resource still hides; water has nothing to
-    // show either way, so the map goes blank — the "go scan for it"
-    // signal the isolation exists to give.
+  it("arms extractor placement for a water shortfall instead of filtering to nothing", async () => {
+    // Water is the one required resource with no nodes on the map at
+    // all — extractors are free-placed on any water tile. So isolating
+    // the filter to water can only ever produce an empty map: there is
+    // nothing to reveal and nothing to go and scan for. The shortfall
+    // is answered by placing extractors, so that is what the intent
+    // arms, and the filter is left alone.
     useNavStore.setState({ pendingMapResourceFilter: "Desc_Water_C" });
     const { container } = renderWithProviders(<MapView />);
 
-    // Positive control: wait for a resource chip to actually render
-    // first — proof nodes.data has resolved and there's something *to*
-    // show — before asserting nothing is shown. Without this, the
-    // assertion below is just as true on the unloaded first paint,
-    // before any node has ever rendered for any reason, and the test
-    // would pass whether or not the isolation ever ran.
-    await screen.findByRole("button", { name: /^iron ore$/i });
-    await waitFor(() => expect(renderedMarkerIds(container)).toEqual([]));
+    // The placement tool reports armed through its own label.
+    await screen.findByRole("button", { name: /cancel water placement/i });
+
+    // And the filter is untouched: iron's marker is still on the map,
+    // which is the half that would break if water fell through to the
+    // isolate path and hid every other resource.
+    await waitFor(() => expect(renderedMarkerIds(container)).toContain("n-iron"));
   });
 
   it("takes the intent once — a later mount with nothing pending doesn't reapply it", async () => {
