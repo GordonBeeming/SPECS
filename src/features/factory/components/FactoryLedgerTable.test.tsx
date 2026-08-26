@@ -31,6 +31,46 @@ describe("<FactoryLedgerTable />", () => {
         consumedPerMinute: 0,
         netPerMinute: 20,
       },
+    ]);
+    render(<FactoryLedgerTable ledger={ledger} itemNames={new Map()} />);
+    // Net cell texts include the formatted value with sign and unit.
+    const deficit = screen.getByText("-30.0 /min");
+    const surplus = screen.getByText("+20.0 /min");
+    expect(deficit.className).toMatch(/text-danger/);
+    expect(surplus.className).toMatch(/text-success/);
+  });
+
+  it("drops a genuinely balanced intermediate, but keeps a real surplus row", () => {
+    // The reported bug: "Iron Ingot +0.0/min" listed as though it were
+    // a product — it's fully consumed internally, produced and
+    // consumed exactly cancel. The Iron Plate row is the positive
+    // control: it must still render.
+    const ledger = ledgerWith([
+      {
+        itemId: "Desc_IronIngot_C",
+        itemName: "Iron Ingot",
+        isFluid: false,
+        producedPerMinute: 30,
+        consumedPerMinute: 30,
+        netPerMinute: 0,
+      },
+      {
+        itemId: "Desc_IronPlate_C",
+        itemName: "Iron Plate",
+        isFluid: false,
+        producedPerMinute: 20,
+        consumedPerMinute: 0,
+        netPerMinute: 20,
+      },
+    ]);
+    render(<FactoryLedgerTable ledger={ledger} itemNames={new Map()} />);
+    expect(screen.queryByText("Iron Ingot")).not.toBeInTheDocument();
+    expect(screen.getByText("Iron Plate")).toBeInTheDocument();
+    expect(screen.getByText("+20.0 /min")).toBeInTheDocument();
+  });
+
+  it("says the factory balances exactly rather than 'no flows yet' when every flow nets to zero", () => {
+    const ledger = ledgerWith([
       {
         itemId: "Desc_IronIngot_C",
         itemName: "Iron Ingot",
@@ -41,26 +81,31 @@ describe("<FactoryLedgerTable />", () => {
       },
     ]);
     render(<FactoryLedgerTable ledger={ledger} itemNames={new Map()} />);
-    // Net cell texts include the formatted value with sign and unit.
-    const deficit = screen.getByText("-30.0 /min");
-    const surplus = screen.getByText("+20.0 /min");
-    const neutral = screen.getByText("0.0 /min");
-    expect(deficit.className).toMatch(/text-danger/);
-    expect(surplus.className).toMatch(/text-success/);
-    expect(neutral.className).toMatch(/text-fg-muted/);
+    expect(screen.getByText(/balances out exactly/i)).toBeInTheDocument();
+    expect(screen.queryByText(/No flows yet/i)).not.toBeInTheDocument();
   });
 
   it("carries a unit on every rate cell, fluid or solid", () => {
     // Regresses #61: "PRODUCED 60.0 / CONSUMED 60.0" carried no unit at
-    // all, unlike the plan graph which labels every edge.
+    // all, unlike the plan graph which labels every edge. Two
+    // single-direction rows (rather than one balanced one) prove both
+    // columns carry units while each keeps a real, non-zero net.
     const ledger = ledgerWith([
       {
         itemId: "Desc_IronOre_C",
         itemName: "Iron Ore",
         isFluid: false,
         producedPerMinute: 60,
+        consumedPerMinute: 0,
+        netPerMinute: 60,
+      },
+      {
+        itemId: "Desc_CopperOre_C",
+        itemName: "Copper Ore",
+        isFluid: false,
+        producedPerMinute: 0,
         consumedPerMinute: 60,
-        netPerMinute: 0,
+        netPerMinute: -60,
       },
       {
         itemId: "Desc_Water_C",

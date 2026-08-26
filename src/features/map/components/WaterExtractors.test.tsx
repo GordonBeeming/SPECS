@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { WaterExtractorPopover } from "./WaterExtractors";
+import { WaterExtractorPin, WaterExtractorPopover } from "./WaterExtractors";
 import type { WaterExtractorGroup } from "@/features/resources/types";
+import type { FactoryPickerCandidate } from "../transform";
 
 const group: WaterExtractorGroup = {
   id: "wg-1",
@@ -36,6 +37,63 @@ function renderPopover(overrides: Partial<Parameters<typeof WaterExtractorPopove
     />,
   );
 }
+
+describe("<WaterExtractorPin /> — click opens the card, matching a node marker", () => {
+  function renderPin(overrides: Partial<Parameters<typeof WaterExtractorPin>[0]> = {}) {
+    return render(
+      <WaterExtractorPin
+        group={group}
+        x={100}
+        y={100}
+        selected={false}
+        onOpenEditor={vi.fn()}
+        onDragEnd={vi.fn()}
+        onStartBindDrag={vi.fn()}
+        currentScale={() => 1}
+        pinScale={1}
+        {...overrides}
+      />,
+    );
+  }
+
+  it("opens the editor on a plain click of an unlocked pin, instead of locking it", () => {
+    const onOpenEditor = vi.fn();
+    renderPin({ group: { ...group, locked: false }, onOpenEditor });
+    const pin = screen.getByRole("button");
+
+    fireEvent.mouseDown(pin, { clientX: 10, clientY: 10 });
+    fireEvent.mouseUp(window, { clientX: 10, clientY: 10 });
+
+    expect(onOpenEditor).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the editor on a plain click of a locked pin too, instead of unlocking it", () => {
+    // A locked pin's mousedown also arms the map's bind-to-factory drag
+    // (onStartBindDrag) — the positive control here is that a real drag
+    // still reaches that gesture and doesn't also open the card.
+    const onOpenEditor = vi.fn();
+    const onStartBindDrag = vi.fn();
+    renderPin({ group: { ...group, locked: true }, onOpenEditor, onStartBindDrag });
+    const pin = screen.getByRole("button");
+
+    fireEvent.mouseDown(pin, { clientX: 10, clientY: 10 });
+    fireEvent.mouseUp(window, { clientX: 10, clientY: 10 });
+
+    expect(onStartBindDrag).toHaveBeenCalledTimes(1);
+    expect(onOpenEditor).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not open the editor when the mouseup lands past the click threshold", () => {
+    const onOpenEditor = vi.fn();
+    renderPin({ group: { ...group, locked: true }, onOpenEditor });
+    const pin = screen.getByRole("button");
+
+    fireEvent.mouseDown(pin, { clientX: 10, clientY: 10 });
+    fireEvent.mouseUp(window, { clientX: 40, clientY: 10 }); // 30px, past CLICK_THRESHOLD_PX
+
+    expect(onOpenEditor).not.toHaveBeenCalled();
+  });
+});
 
 describe("<WaterExtractorPopover /> — factory binding", () => {
   it("is a combobox, not a native select — every option is reachable through it", async () => {
@@ -85,5 +143,33 @@ describe("<WaterExtractorPopover /> — factory binding", () => {
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({ factoryId: "F1" }),
     );
+  });
+});
+
+describe("<WaterExtractorPopover /> — 'Feeds factory' default", () => {
+  // Same 3-4-5 triangle as the ordering test above, from the group's
+  // own (0, 0) drop point — 5 m and 500 m respectively. "near" would
+  // win a plain nearest-first default, which is exactly what proves
+  // the assertions below are reading the shortfall and not distance.
+  const near: FactoryPickerCandidate = { id: "near", name: "Near Plant", worldX: 300, worldY: 400 };
+  const far: FactoryPickerCandidate = { id: "far", name: "Far Plant", worldX: 30000, worldY: 40000 };
+
+  it("defaults to the factory short of water, not the nearer one", () => {
+    renderPopover({ factories: [near, far], shortOfResource: new Set(["far"]) });
+    expect(screen.getByRole("combobox", { name: /feeds factory/i })).toHaveValue("Far Plant");
+  });
+
+  it("positive control: follows the shortfall when it's the other factory that's short", () => {
+    renderPopover({ factories: [near, far], shortOfResource: new Set(["near"]) });
+    expect(screen.getByRole("combobox", { name: /feeds factory/i })).toHaveValue("Near Plant");
+  });
+
+  it("leaves an already-bound group's saved factory alone, even when a different one is short", () => {
+    renderPopover({
+      group: { ...group, factoryId: "near" },
+      factories: [near, far],
+      shortOfResource: new Set(["far"]),
+    });
+    expect(screen.getByRole("combobox", { name: /feeds factory/i })).toHaveValue("Near Plant");
   });
 });

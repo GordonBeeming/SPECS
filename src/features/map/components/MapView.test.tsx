@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { queryKeys } from "@/shared/query/keys";
+import { useNavStore } from "@/shared/nav-store";
 import { playthroughApi } from "@/features/playthrough/api";
 import { factoryApi } from "@/features/factory/api";
 import type { Factory } from "@/features/factory/types";
@@ -23,6 +24,7 @@ import { validationApi } from "@/features/validation/api";
 import type { ValidationReport } from "@/features/validation/types";
 import {
   centerPan,
+  clampRestoredTransform,
   frameScale,
   defaultClaimClockPct,
   defaultClaimFactoryId,
@@ -128,6 +130,26 @@ describe("nodeMarkerText", () => {
     expect(nodeMarkerText(claimed, names, tooltipLoadout).title).toBe(
       "Iron Ore · Normal · 60 ipm · 0.1km E · 0.1km S · feeds Iron Works · click to edit or drag onto a factory to rebind",
     );
+  });
+
+  it("renders a claimed node's fractional yield to the same precision plans use, not rounded to a whole ipm", () => {
+    // 22.5/min claimed and rounded to "23 ipm" reads as a mismatch
+    // against a plan's own "needs 22.2/min" — comparing the two is
+    // guesswork. The 60 ipm case above is the positive control: a
+    // whole-number rate must still print bare (no trailing ".0").
+    const claimed = sampleNode({
+      itemsPerMinute: 22.5,
+      claim: {
+        minerId: "Build_MinerMk1_C",
+        clockPct: 100,
+        factoryId: "f-1",
+        notes: null,
+        createdAt: "2026-05-10T00:00:00Z",
+        updatedAt: "2026-05-10T00:00:00Z",
+      },
+    });
+    const names = new Map([["f-1", "Iron Works"]]);
+    expect(nodeMarkerText(claimed, names, tooltipLoadout).title).toContain("22.5 ipm");
   });
 
   it("keeps advertising drag-to-bind once a node is claimed — the handler rebinds it either way", () => {
@@ -325,6 +347,25 @@ describe("centerPan", () => {
   it("centres the map itself when it's too small to cover the viewport", () => {
     const pan = centerPan(1024, 1024, 0.4, { width: 4000, height: 4000 });
     expect(pan).toEqual({ x: (4000 - 2048 * 0.4) / 2, y: (4000 - 2048 * 0.4) / 2 });
+  });
+});
+
+describe("clampRestoredTransform — a saved view can't expose canvas on restore", () => {
+  it("bumps scale to the cover-fit floor and pulls an out-of-bounds axis back in, leaving a still-valid axis alone", () => {
+    // A view saved at a narrower window: scale 0.5 covered that
+    // window's height but not this container's width, and x was
+    // already sitting right of the map's left edge — exactly the
+    // "bare canvas down one side, running off the other" shape from
+    // the bug report. y was already in bounds and must survive as-is.
+    const rect = { width: 2048, height: 1024 }; // coverFitScale = max(2048/2048, 1024/2048) = 1
+    const saved = { scale: 0.5, x: 50, y: -300 };
+    expect(clampRestoredTransform(saved, rect)).toEqual({ scale: 1, x: 0, y: -300 });
+  });
+
+  it("positive control: a view that already covers the container is restored untouched", () => {
+    const rect = { width: 2048, height: 1024 };
+    const saved = { scale: 1.2, x: -100, y: -500 }; // scale > cover-fit; both axes already in bounds
+    expect(clampRestoredTransform(saved, rect)).toBe(saved);
   });
 });
 
@@ -564,6 +605,21 @@ describe("<MapView /> — reaching a claimed node from the map", () => {
     expect(screen.getByText("60 ipm")).toBeInTheDocument();
   });
 
+  it("shows a claimed node's fractional yield on the card to the same precision plans use", async () => {
+    // Regresses the card's own ipm readout, distinct from the marker's
+    // title text (covered in nodeMarkerText above) — 22.5/min rounded
+    // to "23 ipm" here disagrees with the marker right next to it. The
+    // 60 ipm case above is the positive control: a whole-number rate
+    // must still print bare (no trailing ".0").
+    vi.spyOn(resourcesApi, "list").mockResolvedValue([{ ...claimedNode, itemsPerMinute: 22.5 }]);
+    const user = userEvent.setup();
+    renderWithProviders(<MapView />);
+    const marker = await screen.findByRole("button", { name: /feeds Iron Works/i });
+    await user.click(marker);
+
+    expect(await screen.findByText("22.5 ipm")).toBeInTheDocument();
+  });
+
   it("flags a claim over its port capacity on the map too, reading the same finding NodeRow does", async () => {
     // Regression: an over-port claim made from the map used to be
     // invisible until the user left the map for Validate or the
@@ -792,6 +848,64 @@ describe("<MapView /> — a water-extractor pin holds its size at zoom too (#99)
   });
 });
 
+describe("<MapView /> — the water-extractor layer stays visible after a placement is saved", () => {
+  beforeEach(() => {
+    vi.spyOn(playthroughApi, "current").mockResolvedValue({
+      id: "p",
+      displayName: "Run",
+      gameVersion: "1.1",
+      createdAt: "2026-05-10T00:00:00Z",
+      currentTier: 0,
+      currentMilestoneProgress: 0,
+    });
+    // One factory, so `defaultClaimFactoryId`'s "the only factory
+    // there is" rule binds the fresh group to it without needing the
+    // shortfall ledgers to land first — keeps this test about the
+    // layer toggle, not the default-picking logic covered elsewhere.
+    vi.spyOn(factoryApi, "list").mockResolvedValue([factory]);
+    vi.spyOn(factoryApi, "ledger").mockResolvedValue({ factoryId: "f-1", powerMw: 0, flows: [] });
+    vi.spyOn(resourcesApi, "list").mockResolvedValue([]);
+    vi.spyOn(resourcesApi, "listWaterGroups")
+      .mockResolvedValueOnce([waterGroup]) // before Save: unbound
+      .mockResolvedValue([{ ...waterGroup, factoryId: "f-1" }]); // after Save: bound
+    vi.spyOn(resourcesApi, "setWaterGroup").mockResolvedValue({ ...waterGroup, factoryId: "f-1" });
+    vi.spyOn(resourcesApi, "waterPumpIpm").mockResolvedValue(120);
+    vi.spyOn(resourcesApi, "budget").mockResolvedValue({ assumptionLabel: "x", rows: [] });
+    vi.spyOn(logisticsApi, "list").mockResolvedValue([]);
+    vi.spyOn(powerApi, "listAll").mockResolvedValue([]);
+    vi.spyOn(plannerApi, "listUnsourcedInputs").mockResolvedValue([]);
+    vi.spyOn(libraryApi, "items").mockResolvedValue([]);
+    vi.spyOn(libraryApi, "recipes").mockResolvedValue([]);
+    vi.spyOn(libraryApi, "extractedResources").mockResolvedValue([]);
+    vi.spyOn(validationApi, "validate").mockResolvedValue(cleanValidationReport);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it("keeps a just-bound group's pin on screen even though 'Show water extractors' is off", async () => {
+    // Before the fix, a bound group hides unless the layer toggle is
+    // on (same rule as claimed nodes) — so closing the card straight
+    // after Save made the group the player just placed vanish, with
+    // no cue it was still there.
+    const user = userEvent.setup();
+    renderWithProviders(<MapView />);
+    const pin = await screen.findByTitle(/Water Extractor · 480/i);
+    // WaterExtractorPin resolves click-vs-drag itself off a raw
+    // mousedown/mouseup pair (mirroring the map's own drag gestures),
+    // rather than a plain onClick — drive it the same way.
+    fireEvent.mouseDown(pin, { clientX: 10, clientY: 10 });
+    fireEvent.mouseUp(window, { clientX: 10, clientY: 10 });
+    await user.click(await screen.findByRole("button", { name: /save/i }));
+
+    await waitFor(() =>
+      expect(screen.getByTitle(/Water Extractor · 480/i)).toBeInTheDocument(),
+    );
+  });
+});
+
 describe("<MapView /> — refitting the map after switching playthroughs", () => {
   beforeEach(() => {
     vi.spyOn(factoryApi, "list").mockResolvedValue([]);
@@ -974,6 +1088,89 @@ describe("<MapView /> — isolating one resource in the filter row (#59)", () =>
       "aria-pressed",
       "true",
     );
+  });
+});
+
+describe("<MapView /> — taking a pending resource-filter intent from another slice", () => {
+  const rawItems = [
+    { id: "Desc_OreIron_C", name: "Iron Ore", category: "raw" as const, stackSize: 100, isFluid: false },
+    { id: "Desc_OreCopper_C", name: "Copper Ore", category: "raw" as const, stackSize: 100, isFluid: false },
+    // Water carries no ResourceNodeRow entries at all — extractors are
+    // free-placed, not nodes — so it's never among resourceTypes below.
+    // It's in the raw catalogue all the same, which is the point.
+    { id: "Desc_Water_C", name: "Water", category: "raw" as const, stackSize: 50, isFluid: true },
+  ];
+
+  beforeEach(() => {
+    vi.spyOn(playthroughApi, "current").mockResolvedValue({
+      id: "p",
+      displayName: "Run",
+      gameVersion: "1.1",
+      createdAt: "2026-05-10T00:00:00Z",
+      currentTier: 0,
+      currentMilestoneProgress: 0,
+    });
+    vi.spyOn(factoryApi, "list").mockResolvedValue([]);
+    vi.spyOn(resourcesApi, "list").mockResolvedValue([ironNode, copperNode]);
+    vi.spyOn(resourcesApi, "listWaterGroups").mockResolvedValue([]);
+    vi.spyOn(resourcesApi, "budget").mockResolvedValue({ assumptionLabel: "x", rows: [] });
+    vi.spyOn(logisticsApi, "list").mockResolvedValue([]);
+    vi.spyOn(powerApi, "listAll").mockResolvedValue([]);
+    vi.spyOn(plannerApi, "listUnsourcedInputs").mockResolvedValue([]);
+    vi.spyOn(libraryApi, "items").mockResolvedValue(rawItems);
+    vi.spyOn(validationApi, "validate").mockResolvedValue(cleanValidationReport);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+    useNavStore.setState({ pendingMapResourceFilter: null });
+  });
+
+  it("isolates to a pending resource that has real nodes on the map", async () => {
+    useNavStore.setState({ pendingMapResourceFilter: "Desc_OreIron_C" });
+    const { container } = renderWithProviders(<MapView />);
+
+    await waitFor(() => expect(renderedMarkerIds(container)).toEqual(["n-iron"]));
+  });
+
+  it("leaves the map showing nothing, not everything, for a resource with no placed nodes", async () => {
+    // Isolating to water — zero nodes exist for it by construction —
+    // is the case a hidden set built from resourceTypes (nodes actually
+    // on the map) gets wrong: water is never in that list, so "hide
+    // everything except water" would find nothing to exclude and leave
+    // every other resource showing. Built from the full raw catalogue
+    // instead, every other resource still hides; water has nothing to
+    // show either way, so the map goes blank — the "go scan for it"
+    // signal the isolation exists to give.
+    useNavStore.setState({ pendingMapResourceFilter: "Desc_Water_C" });
+    const { container } = renderWithProviders(<MapView />);
+
+    // Positive control: wait for a resource chip to actually render
+    // first — proof nodes.data has resolved and there's something *to*
+    // show — before asserting nothing is shown. Without this, the
+    // assertion below is just as true on the unloaded first paint,
+    // before any node has ever rendered for any reason, and the test
+    // would pass whether or not the isolation ever ran.
+    await screen.findByRole("button", { name: /^iron ore$/i });
+    await waitFor(() => expect(renderedMarkerIds(container)).toEqual([]));
+  });
+
+  it("takes the intent once — a later mount with nothing pending doesn't reapply it", async () => {
+    useNavStore.setState({ pendingMapResourceFilter: "Desc_OreIron_C" });
+    const first = renderWithProviders(<MapView />);
+    await waitFor(() => expect(renderedMarkerIds(first.container)).toEqual(["n-iron"]));
+    // The player moves on and clears the isolation by hand — this is
+    // the state a stale, un-cleared pending intent would stomp back
+    // over on the next mount if `take()` failed to clear the store.
+    await userEvent.setup().click(screen.getByRole("button", { name: /^show all$/i }));
+    first.unmount();
+
+    // No focusMapResource() call this time — takePendingMapResourceFilter
+    // must return null, not the id the first mount already consumed.
+    const second = renderWithProviders(<MapView />);
+    await screen.findByRole("button", { name: /^iron ore$/i });
+    expect(renderedMarkerIds(second.container).sort()).toEqual(["n-copper", "n-iron"]);
   });
 });
 

@@ -10,7 +10,7 @@ to a list screen is recorded as a finding rather than treated as the way through
 | ---------- | ----- | ------ |
 | tier-0     | done — shipped as PR #126, merged `fbf6b410` | #113–#121, #124, #125 fixed |
 | tiers-1-2  | done — shipped as PR #133, merged `d33c37c0` | #127–#131 fixed, #132 open |
-| tiers-3-4  | done — checkpoint passed, artifacts written | #147–#160 filed |
+| tiers-3-4  | done — findings shipped | #147–#160 fixed |
 | tiers-5-6  | not started | — |
 | tiers-7-8  | not started | — |
 | tier-9     | not started | — |
@@ -306,13 +306,17 @@ Coal Power Station adds 900.0 MW against its own 97.3 MW draw. Grid total
 after this group: **1230.0 MW generated against 683.3 MW consumed
 (+546.7 MW)**, with coal power online.
 
-The three "generators burn Wood" notes on Validate could not be cleared, and
-this is the one checkpoint item the group couldn't clear outright. Coal power
-was built to carry the whole grid — 900 MW against a 683 MW draw — and the 11
-biomass burners across Copper Works, Elevator Yard and Iron Works should have
-been retired, but the Power panel's `ConfirmDeleteButton` never arms, on
-either of its two call sites, so nothing that uses it can be deleted (#147).
-All 11 remain on the grid, burning Wood at 36 / 36 / 126 per minute.
+Coal power was built to carry the whole grid, so the 11 biomass burners across
+Copper Works, Elevator Yard and Iron Works were redundant the moment the station
+came online. The group recorded that they could not be retired, because the
+Power panel's delete "never arms" (#147), and carried three permanent
+"generators burn Wood" notes on Validate as a result.
+
+**That was wrong, and the correction is in the fix batch below.** The delete
+arms and always did; it auto-disarmed after 3 seconds, which was faster than the
+round trip the group used to observe it. All 11 burners have since been retired
+through the UI, and the grid now stands at 900.0 MW generated against 683.3 MW
+consumed, +216.7 MW, on coal alone.
 
 ### Checkpoint — green
 
@@ -325,8 +329,10 @@ All 11 remain on the grid, burning Wood at 36 / 36 / 126 per minute.
 | No belt segment over 270/min, no pipe segment over 300 m³/min | pass — Iron Works' 291.8/min and 294.3/min segments each run as two Mk.3 belts (`constraints.md` allows this); the 540 m³/min water feed runs as two Mk.1 headers of 270 m³/min each |
 | Layouts written, screenshots captured | pass — five factory pages, screenshots below |
 
-The 5 remaining notes are the two Iron Works belt-count notes and the three
-Wood-burning generator notes above — all benign, none clearable this group.
+The 5 notes at the time were the two Iron Works belt-count notes and the three
+Wood-burning generator notes above. On the fixed build the burners are gone and
+Validate reads **"Nothing to fix at T4" — 0 errors, 0 warnings, 2 notes**, the
+two belt-count notes being the only ones left and both benign.
 
 ### Findings
 
@@ -386,13 +392,84 @@ Findings above.
 - [Rotor short and sinking at once](screenshots/2026-08-12-full-sweep-t3-4-rotor-short-and-sinking-at-once.png)
 - [Power-factory product modal trap](screenshots/2026-08-12-full-sweep-t3-4-power-factory-product-modal-trap.png)
 
+### What the Tiers 3–4 fixes turned up
+
+All 14 issues were fixed as one batch across four parallel workstreams. What is
+worth recording is not the fixes but what checking them cost the report.
+
+**Three of the fourteen premises did not survive being checked**, and every one
+was caught by someone reading the code rather than by a test.
+
+- **#147 was not "the delete never arms".** Driven live, the button arms and
+  auto-disarms at exactly 3000 ms. The round trip the group used to observe it
+  took longer than that, so every sample landed after the disarm. The defect was
+  the 3-second window and an armed state announced only in a `title` attribute.
+  Its knock-on claim — the 11 redundant burners being unretirable, and the three
+  permanent Wood notes — fell with it.
+- **#160's outside-click half was a harness artefact.** Dismissal by outside
+  click is implemented and works; the automation dispatched only `mousedown` and
+  `click`, never the `pointerdown` the listener waits for. The issue says so
+  itself. Only focus and Escape were real.
+- **#159's power half was not a defect at all.** The Count and Clock % inputs
+  carry accessible names implicitly, from a wrapping `<label>`. The component
+  was left unchanged and a regression test added to pin the association.
+
+**Two findings were in the wrong place.** #159's zero-surplus product row is not
+on the map — the map's factory popover already filters those — it is the plan
+designer's ledger table. And #156's control lives in `PlanNodes.tsx`, shrinking
+because React Flow scales the whole viewport, not in the sources panel.
+
+**#148 and #156 both needed measuring rather than reasoning about.**
+
+For #156, the fix as first written restored the button to its size at zoom 1,
+on the assumption that this cleared the 24 px minimum. It does not: the button
+is 16 px tall at zoom 1, from `text-xs`'s 12 px font over a 16 px line box.
+Measured in the running app, an out-of-flow overlay sized `24 / zoom` holds
+exactly 24 × 24 CSS px at every zoom from 0.2 to 2. At zoom 0.56 the real engine
+renders the text box at 46.87 × 8.95, against the 46 × 9 the issue reported —
+the original measurement, the arithmetic and the live render agreeing
+independently.
+
+For #148, the `.specsdb` settled it. Motor Works' saved Motor target is
+2.50/min, so Rotor demand is exactly 5.00/min and the reported "6.7/min needed"
+was genuinely wrong rather than a correct screen misread. The save also explains
+why the shape could not be reproduced: it holds the *recovered* state, and
+"Remove local production" is what deletes the self row, so Rotor is the only
+imported item in that factory without one.
+
+**The local build rate is now a real bound**, which is the batch's largest
+change. It was a demand-shaping hint that the LP was free to ignore, and it had
+no say at all on the solver's first pass or on a plan big enough to spend its
+refinement budget — which is the closest thing found to #149's "the field does
+nothing" on a real plan. It ships as a priced bound rather than a hard one: a
+hard constraint makes the LP infeasible when a cap cannot be met, which is an
+error wearing a constraint's clothes against this project's warn-don't-block
+rule.
+
+**Scope deliberately left out**, each with its own issue: #162 (per-factory
+allowed resources, the lever that does what an objective penalty was reaching
+for), #163 (migrating the remaining hand-rolled dialogs), #164 (seeding the
+solver's first pass), #165 (a breached local cap reporting as `ImportShort`,
+which names the wrong cause), #166 (whether a local cap should bound the item's
+own line or how much of the item arrives).
+
+### Checkpoint re-run on the fixed build
+
+| Check | Result |
+| ----- | ------ |
+| Validate | **"Nothing to fix at T4" — 0 errors, 0 warnings, 2 notes** |
+| Grid with the redundant burners retired | 900.0 MW generated / 683.3 MW consumed (+216.7 MW), coal alone |
+| The three "burns Wood" notes | gone — all 11 burners retired through the UI |
+
+Screenshot: [Validate clean after the fixes](screenshots/2026-08-12-full-sweep-t3-4-validate-clean-after-fixes.png).
+
 ## Where this run stands
 
 | Tier group | State |
 | --- | --- |
 | Tier 0 | shipped — PR #126, merged `fbf6b410` |
 | Tiers 1–2 | shipped — PR #133, merged `d33c37c0` |
-| Tiers 3–4 | checkpoint passed, artifacts written — #147–#160 filed, not yet shipped |
+| Tiers 3–4 | shipped — #147–#160 fixed, checkpoint re-run clean on the fixed build |
 
 #133 sat draft on two blockers, both of them regressions its own fixes had
 introduced, and both invisible to a green suite. #134 was a plan save dropping
@@ -410,9 +487,26 @@ factory a claim belongs to, and #144 (`c3ca7a74`) closed an ordering hole in
 #141's own fix, where two import rows drawing the same item from the same
 producer could swap each other's belts.
 
-Six PRs merged. 26 issues filed, 20 closed, and the 6 still open are the ones
-listed at the end of this file. Vitest went from 470 tests to 523, cargo from
-379 to 406.
+Counted against `gh issue list --state all --limit 300` rather than by
+arithmetic on the number range, since issues and pull requests share one
+sequence and a span would fold every PR into the total:
+
+- **30 findings filed by playing** — #113–#121, #124, #125 at Tier 0; #127–#131
+  at Tiers 1–2; #147–#160 at Tiers 3–4.
+- **10 more found while fixing, or by review** — #122, #123, #132, #134, #135,
+  #136, #137, #139, #142, #143.
+- **34 closed** once the Tiers 3–4 batch lands, leaving **6 open**: #122, #123,
+  #132, #136, #139, #143.
+- **5 filed deliberately as follow-ups** rather than fixed in the batch that
+  found them: #162–#166.
+
+Vitest went 470 → 523 → 596 across the three groups, cargo 379 → 406 → 425.
+
+An earlier version of this section read "26 issues filed, 20 closed, and the 6
+still open", which excluded the 14 Tiers 3–4 issues the section above it
+records as filed. The file contradicted itself, and docs-only claims have
+nothing to run and no test to go red — the only thing that catches them is
+counting again.
 
 ### The pattern this run keeps producing
 
@@ -445,15 +539,19 @@ it.
 
 ### Still open
 
-Tiers 5–9 are untouched. Tiers 3–4 reached its checkpoint clean, but one gap
-couldn't be closed within the group: generator removal never arms (Findings,
-above), so the 11 biomass burners that coal power made redundant can't be
-retired, and Validate carries three permanent "burns Wood" notes as a result.
+Tiers 5–9 are untouched. Tiers 3–4 now has no gap left open within the group:
+the burner retirement that #147 was believed to block has been done through the
+UI, and Validate on the fixed build reads 0 errors, 0 warnings, 2 notes.
 
-Carrying forward: #143 (stale shortfalls during a background refetch), #139 (the
-export-raise race across popped-out windows, which wants a Rust-side lock rather
-than the per-root queue), #136 (eleven remaining review findings), #132 (the
-factory slice README no longer describes the slice), #123 (a hand-fed chain
-validates clean), #122 (Geothermal listed at T8 against the game's T6), and
-#147–#160 from Tiers 3–4, of which #147 (generator delete never arms) is the
-one blocking a checkpoint item outright.
+Carrying forward, unchanged from before this batch: #143 (stale shortfalls
+during a background refetch), #139 (the export-raise race across popped-out
+windows, which wants a Rust-side lock rather than the per-root queue), #136
+(eleven remaining review findings), #132 (the factory slice README no longer
+describes the slice), #123 (a hand-fed chain validates clean), and #122
+(Geothermal listed at T8 against the game's T6).
+
+Opened by this batch and deliberately not fixed in it: #162 (per-factory allowed
+resources), #163 (the remaining hand-rolled dialogs), #164 (seeding the solver's
+first pass so a tripped budget still keeps a local cap), #165 (a breached local
+cap reporting as `ImportShort`), #166 (whether a local cap should bound the
+item's own line or how much of the item arrives).

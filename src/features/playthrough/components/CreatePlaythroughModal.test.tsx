@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -24,6 +25,21 @@ afterEach(() => {
 function renderWithProviders(node: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
+}
+
+/** Mirrors how `PlaythroughSwitcher` actually mounts this modal — a
+ * trigger that conditionally renders it, so the opener genuinely holds
+ * focus before the dialog opens and can be checked for it after. */
+function OpenerHarness() {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <button type="button" onClick={() => setOpen(true)}>
+        New playthrough
+      </button>
+      {open && <CreatePlaythroughModal onClose={() => setOpen(false)} />}
+    </div>
+  );
 }
 
 describe("<CreatePlaythroughModal />", () => {
@@ -86,5 +102,34 @@ describe("<CreatePlaythroughModal />", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(/disk full/);
     });
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes on Escape without creating anything", () => {
+    const onClose = vi.fn();
+    renderWithProviders(<CreatePlaythroughModal onClose={onClose} />);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(playthroughApi.create).not.toHaveBeenCalled();
+  });
+
+  it("returns focus to the control that opened it, once closed", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<OpenerHarness />);
+    const opener = screen.getByRole("button", { name: "New playthrough" });
+    await user.click(opener);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+  });
+
+  it("puts the caret in the Name field on open", () => {
+    // `Dialog` focuses the first focusable control in its content by
+    // default — the Name field, ahead of the Starting tier combobox and
+    // the Cancel/Create row — so this comes from the primitive itself,
+    // with no `autoFocus` of the component's own.
+    renderWithProviders(<CreatePlaythroughModal onClose={() => {}} />);
+    expect(screen.getByLabelText(/name/i)).toHaveFocus();
   });
 });

@@ -13,6 +13,7 @@ const items = [
   { id: "Desc_Cable_C", name: "Cable", category: "part" as const, stackSize: 200, isFluid: false },
   { id: "Desc_Wire_C", name: "Wire", category: "part" as const, stackSize: 500, isFluid: false },
   { id: "Desc_OreCopper_C", name: "Copper Ore", category: "raw" as const, stackSize: 100, isFluid: false },
+  { id: "Desc_IronPlate_C", name: "Iron Plate", category: "part" as const, stackSize: 300, isFluid: false },
 ];
 
 const recipes = [
@@ -28,6 +29,12 @@ const recipes = [
     inputs: [{ itemId: "Desc_CopperIngot_C", perMinute: 15 }],
     outputs: [{ itemId: "Desc_Wire_C", perMinute: 30 }],
   },
+  {
+    id: "Recipe_IronPlate_C", name: "Iron Plate",
+    buildingId: "Desc_ConstructorMk1_C", isAlt: false, unlockTier: 0, cycleSeconds: 6,
+    inputs: [{ itemId: "Desc_IronIngot_C", perMinute: 30 }],
+    outputs: [{ itemId: "Desc_IronPlate_C", perMinute: 20 }],
+  },
 ];
 
 // Chain tiers come from the Rust side now: Wire is buildable at Tier 0,
@@ -36,6 +43,7 @@ const recipes = [
 const itemTiers = [
   { itemId: "Desc_Wire_C", tier: 0, standardTier: 0 },
   { itemId: "Desc_Cable_C", tier: 4, standardTier: 4 },
+  { itemId: "Desc_IronPlate_C", tier: 0, standardTier: 0 },
 ];
 
 const playthrough = {
@@ -105,7 +113,9 @@ describe("<PlanTargetsBar />", () => {
     expect(onAddTarget).not.toHaveBeenCalled();
     expect(screen.getByText("Wire")).toBeInTheDocument();
     const rateInput = screen.getByLabelText("Rate for Wire");
-    expect(rateInput).toHaveValue(60);
+    // Recipe_Wire_C's own output is 30/min — the field opens on one
+    // machine's rate, not a flat 60 regardless of what got picked.
+    expect(rateInput).toHaveValue(30);
     fireEvent.change(rateInput, { target: { value: "4" } });
     await user.click(screen.getByLabelText("Confirm adding Wire"));
     expect(onAddTarget).toHaveBeenCalledWith("Desc_Wire_C", 4);
@@ -200,6 +210,31 @@ describe("<PlanTargetsBar />", () => {
     expect(await screen.findByRole("option", { name: /Wire/ })).not.toHaveTextContent(
       /above your tier/i,
     );
+  });
+
+  it("defaults the rate to each item's own recipe, not a flat 60", async () => {
+    // Wire and Iron Plate make different amounts per machine — the
+    // field has to say so instead of opening both on 60.
+    const user = userEvent.setup();
+    renderWithProviders(
+      <PlanTargetsBar
+        targets={[]}
+        itemNames={itemNames}
+        onAddTarget={() => {}}
+        onRemoveTarget={() => {}}
+        onSetTargetIpm={() => {}}
+      />,
+    );
+    await user.click(screen.getByText("Add product"));
+    await user.click(await screen.findByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: /Wire/ }));
+    expect(screen.getByLabelText("Rate for Wire")).toHaveValue(30);
+    await user.click(screen.getByLabelText("Cancel adding product"));
+
+    await user.click(screen.getByText("Add product"));
+    await user.click(await screen.findByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: /Iron Plate/ }));
+    expect(screen.getByLabelText("Rate for Iron Plate")).toHaveValue(20);
   });
 
   it("removes a target", async () => {

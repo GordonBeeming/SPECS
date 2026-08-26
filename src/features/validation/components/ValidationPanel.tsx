@@ -327,6 +327,8 @@ function planWarningText(w: PlanWarning): string {
       return `${w.itemName} import (${w.ipm.toFixed(1)}/min) has no source`;
     case "importShort":
       return `${w.itemName} import short by ${w.gapIpm.toFixed(1)}/min`;
+    case "exportOverTarget":
+      return `${w.itemName} exports ${w.exportIpm.toFixed(1)}/min but the plan makes ${w.producedIpm.toFixed(1)}`;
     case "fluidSurplus":
       return `${w.ipm.toFixed(1)}/min of ${w.itemName} fluid surplus will stall`;
     case "optimizerFellBack":

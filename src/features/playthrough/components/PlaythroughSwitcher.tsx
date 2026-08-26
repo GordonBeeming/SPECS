@@ -24,6 +24,7 @@ export function PlaythroughSwitcher() {
   const openMut = useOpenPlaythrough();
   const deleteMut = useDeletePlaythrough();
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   // Click-outside-to-close: a global pointerdown listener that bails on any
   // event whose target lives outside the wrapper. Registered only while the
@@ -40,6 +41,37 @@ export function PlaythroughSwitcher() {
     };
     window.addEventListener("pointerdown", onDown);
     return () => window.removeEventListener("pointerdown", onDown);
+  }, [open]);
+
+  // This sits in the header on every screen, which makes it the most
+  // reachable menu in the app — Escape has to be able to leave it from
+  // anywhere, the same as the map's node card and the plan designer's
+  // side panel.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        setConfirmDeleteId(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  // Focus follows the panel: in on open, so Tab reaches its rows instead of
+  // leaving `document.activeElement` on `BODY` with no focus ring anywhere;
+  // back to the trigger on close (the cleanup below), whether that close is
+  // Escape, outside-click, or picking a row. Same contract `Dialog` keeps.
+  // The trigger has no ref of its own — `Button` doesn't forward one — so
+  // it's found the same way the outside-click check already scopes to this
+  // wrapper: it's the only `<button>` that exists before the panel mounts.
+  useEffect(() => {
+    if (!open) return;
+    panelRef.current?.focus();
+    return () => {
+      wrapperRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    };
   }, [open]);
 
   const label = current.data ? current.data.displayName : "No playthrough";
@@ -61,10 +93,16 @@ export function PlaythroughSwitcher() {
         // Plain interactive popover — not a WAI-ARIA `menu` (which would
         // commit us to roving focus / arrow-key nav). `<button>` children
         // are still tab-focusable and announced with their own labels, which
-        // is the keyboard story we actually want here.
+        // is the keyboard story we actually want here. `role="dialog"` and
+        // `tabIndex` give it the same focus-container treatment as the
+        // map's node card and the plan designer's side panel, so it can
+        // actually receive the focus the effect above moves onto it.
         <div
+          ref={panelRef}
+          role="dialog"
           aria-label="Playthroughs"
-          className="absolute right-0 z-40 mt-2 w-72 rounded-lg border border-border bg-bg-raised p-1 shadow-lg"
+          tabIndex={-1}
+          className="absolute right-0 z-40 mt-2 w-72 rounded-lg border border-border bg-bg-raised p-1 shadow-lg outline-none"
         >
           <div className="max-h-72 overflow-auto py-1">
             {list.isPending && (

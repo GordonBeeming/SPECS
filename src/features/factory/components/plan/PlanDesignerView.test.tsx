@@ -112,6 +112,25 @@ afterEach(() => {
   useNavStore.setState({ pendingFactoryId: null });
 });
 
+describe("<PlanDesignerView /> — the first-product prompt", () => {
+  it("dismisses on 'Skip for now', keeping the factory with an empty plan", async () => {
+    // A Coal Power Station makes power and no item at all, so OK and
+    // Delete used to be the only two exits.
+    const user = userEvent.setup();
+    renderPlan();
+
+    expect(await screen.findByRole("dialog", { name: /what should .* make/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+
+    expect(
+      screen.queryByRole("dialog", { name: /what should .* make/i }),
+    ).not.toBeInTheDocument();
+    // Skipping isn't deleting — the header (name, Delete, Back) is
+    // still the same factory's.
+    expect(screen.getByText("Iron Works")).toBeInTheDocument();
+  });
+});
+
 describe("<PlanDesignerView /> — Add power", () => {
   it("opens the generator panel in place instead of navigating out of the factory", async () => {
     // Getting back from the app-level Power screen meant Map → find the

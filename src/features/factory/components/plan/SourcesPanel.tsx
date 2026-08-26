@@ -223,6 +223,22 @@ export function SourcesPanel({
     [allocations],
   );
 
+  // Whether every external row can actually cover what it's asked
+  // for. "Remove local production" enables the moment any external
+  // exists, even one whose cap outruns the source's real spare — the
+  // only recovery from a stuck import is Raise target *then* Remove
+  // local production, in that order, and nothing on screen said so.
+  // Checked against the offer query directly, same as the per-row
+  // `capOverSupply` below, so this answers "does this row's own cap
+  // already look wrong" the instant offers have loaded.
+  const externalsCoverDemand =
+    !isReportable(unassignedIpm) &&
+    externals.every((s) => {
+      if (s.sourceFactoryId === null || s.ipmCap === null) return true;
+      const product = productByFactory.get(s.sourceFactoryId);
+      return !product || s.ipmCap <= product.remainingIpm + FLOW_EPS;
+    });
+
   const itemOffers = (offers.data ?? [])
     .map((o) => ({ ...o, product: productByFactory.get(o.factoryId) ?? null }))
     .filter(
@@ -557,7 +573,9 @@ export function SourcesPanel({
                 title={
                   externals.length === 0
                     ? "Add an external source first — something has to supply this"
-                    : "Stop building this here; imports cover everything"
+                    : externalsCoverDemand
+                      ? "Stop building this here; imports cover everything"
+                      : "Raise the source's target first — imports don't cover this yet"
                 }
                 disabled={externals.length === 0}
                 onClick={() => onRemoveLocal(itemId)}
@@ -584,14 +602,44 @@ export function SourcesPanel({
             const distanceM = sourceId ? distanceById.get(sourceId) ?? null : null;
             const supplying = sourceId ? resolvedBySource.get(sourceId) ?? 0 : 0;
             const product = sourceId ? productByFactory.get(sourceId) ?? null : null;
+            const remainingFromOffer = product?.remainingIpm ?? 0;
+            // A cap raised past what the exporter can actually spare
+            // reads as fully covered here — the solver "assigns" the
+            // full cap to its spec even when only part of it is
+            // deliverable. The backend now flags this too, in its own
+            // `importShort` warning, but only as one aggregate across
+            // every spec on this item, not per row — the plan's own
+            // banner already renders that unchanged. This catches it
+            // straight from the offer query instead — a live read of
+            // the exporter's own plan, independent of whatever this
+            // factory's graph currently believes — so `needed` can
+            // name the cap itself as the ask, precisely on the row
+            // actually responsible. Skipped once `unassignedIpm` is
+            // already reporting a gap on its own: the solver has that
+            // case right (the "topping up" scenario below), and the
+            // maths there trusts its number over a second guess.
+            const capOverSupply =
+              sourceId !== null &&
+              product !== null &&
+              src.ipmCap !== null &&
+              src.ipmCap > remainingFromOffer + FLOW_EPS &&
+              !isReportable(unassignedIpm);
             // How much this source would have to send for nothing to be
-            // left over: what it sends now plus everything nobody
-            // covers. Which of several short sources gets raised is the
-            // user's pick, and raising any one of them closes the gap,
-            // so each row offers to close all of it rather than a share
-            // that only helps if every other row is raised too.
-            const needed = supplying + unassignedIpm;
-            const shortHere = sourceId !== null && isReportable(unassignedIpm);
+            // left over. A cap raised past what's really on offer is
+            // itself the ask — the user already said how much they
+            // want. Otherwise it's what this source sends now plus
+            // everything nobody covers: which of several short sources
+            // gets raised is the user's pick, and raising any one of
+            // them closes the gap, so each row offers to close all of
+            // it rather than a share that only helps if every other row
+            // is raised too.
+            const needed = capOverSupply ? (src.ipmCap as number) : supplying + unassignedIpm;
+            // `supplying` is the graph's own resolved figure — exactly
+            // the number a bad cap talked the solver into, so the
+            // capOverSupply branch measures the gap against the offer's
+            // real remaining slice instead of trusting it.
+            const gapIpm = capOverSupply ? needed - remainingFromOffer : unassignedIpm;
+            const shortHere = sourceId !== null && (capOverSupply || isReportable(unassignedIpm));
             // Whether raising this source can succeed at all — see the
             // add-source list for why the rates can't stand in for it.
             const hasTarget = product?.hasTarget ?? true;
@@ -600,14 +648,23 @@ export function SourcesPanel({
             // `spare` has this factory's own draw taken out of it, so it
             // goes back in before comparing against what we're asking
             // it to send us. Gated on `hasTarget` too — nothing here
-            // should offer to raise a source that has no target.
+            // should offer to raise a source that has no target. The
+            // capOverSupply branch compares the offer's own spare
+            // straight against `needed`, same as the add-source list
+            // does for a source not yet relied on — `supplying` isn't
+            // added back in here for the same reason it's dropped from
+            // `gapIpm` above.
             const canOpenViaExport =
               product !== null &&
-              product.spareIpm + supplying >= needed - FLOW_EPS &&
-              hasTarget;
+              hasTarget &&
+              (capOverSupply
+                ? product.spareIpm >= needed - FLOW_EPS
+                : product.spareIpm + supplying >= needed - FLOW_EPS);
             // An explicit cap the raise would otherwise be powerless
             // against — lifting the exporter's target does nothing while
-            // this row refuses to take more than the old number.
+            // this row refuses to take more than the old number. Never
+            // true in the capOverSupply branch: `needed` there already
+            // is the cap.
             const bindingCap = src.ipmCap !== null && src.ipmCap < needed - FLOW_EPS;
             const isPending = sourceId !== null && raising(sourceId);
             return (
@@ -717,7 +774,7 @@ export function SourcesPanel({
                     <span className="min-w-0 truncate text-[10px] text-fg-muted">
                       {product.exportIpm <= 0
                         ? `Makes ${rate(product.producedIpm)}, exports none of it`
-                        : `Needs ${rate(unassignedIpm)} more`}
+                        : `Needs ${rate(gapIpm)} more`}
                     </span>
                     <button
                       type="button"
@@ -734,7 +791,7 @@ export function SourcesPanel({
                         canOpenViaExport ? "Open" : "Raise"
                       } ${factoryNames.get(sourceId) ?? sourceId}'s ${itemName} export to ${rate(
                         needed,
-                      )} — what it sends you now plus the ${rate(unassignedIpm)} nothing covers${
+                      )} — what it sends you now plus the ${rate(gapIpm)} nothing covers${
                         bindingCap ? ", and lift this row's cap to match" : ""
                       }`}
                       className="flex shrink-0 items-center gap-1 rounded border border-warning/50 px-1.5 py-0.5 text-[11px] font-medium text-warning hover:bg-warning/10 disabled:opacity-50"

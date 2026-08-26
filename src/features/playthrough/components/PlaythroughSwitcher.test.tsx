@@ -109,4 +109,23 @@ describe("<PlaythroughSwitcher />", () => {
       expect(screen.getByText(/no playthroughs yet/i)).toBeInTheDocument();
     });
   });
+
+  it("moves focus onto the panel when it opens", async () => {
+    renderWithProviders(<PlaythroughSwitcher />);
+    fireEvent.click(await screen.findByRole("button", { name: /iron run/i }));
+
+    expect(screen.getByRole("dialog", { name: "Playthroughs" })).toHaveFocus();
+  });
+
+  it("closes on Escape and returns focus to the trigger", async () => {
+    renderWithProviders(<PlaythroughSwitcher />);
+    const trigger = await screen.findByRole("button", { name: /iron run/i });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Playthroughs" })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(screen.queryByRole("dialog", { name: "Playthroughs" })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
 });

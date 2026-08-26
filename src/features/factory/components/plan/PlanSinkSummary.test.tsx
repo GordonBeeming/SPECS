@@ -94,6 +94,7 @@ describe("<PlanWarningsBanner /> above-tier line", () => {
   it("names the tier needed and the steps that are out of reach", () => {
     render(
       <PlanWarningsBanner
+        onRaiseRate={vi.fn()}
         warnings={[
           {
             kind: "aboveTier",

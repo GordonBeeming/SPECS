@@ -76,6 +76,12 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
   const deleteFactory = useDeleteFactory();
 
   const [sourcesFor, setSourcesFor] = useState<string | null>(null);
+  // "Skip for now" on the first-product dialog — a power-only factory
+  // (a Coal Power Station) has nothing to make, so the empty-plan
+  // prompt has to be dismissible without adding a target or deleting
+  // the factory. Re-armed the moment a target actually lands, so a
+  // plan cleared back to empty later still gets the prompt.
+  const [firstProductSkipped, setFirstProductSkipped] = useState(false);
   // Every exporter raised while designing this factory, oldest first.
   // Held here rather than in the Sources panel so the running cost of a
   // re-scale survives closing the panel and moving to the next item;
@@ -146,6 +152,16 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
   const working = designer.working;
   const graph = designer.compute?.kind === "ok" ? designer.compute.graph : null;
   const computeError = designer.compute?.kind === "err" ? designer.compute.error : null;
+  // Targets are what makes a plan a plan — a factory with products to
+  // build has one to re-solve whether or not any recipe was ever
+  // recorded against it. Counting recipes instead reads as "nothing
+  // planned here" on a factory whose plan predates those being saved,
+  // which is exactly the plan most in need of the button.
+  const hasPlan = (working?.targets.length ?? 0) > 0;
+
+  useEffect(() => {
+    if (hasPlan) setFirstProductSkipped(false);
+  }, [hasPlan]);
 
   const exportByItem = useMemo(() => {
     const m = new Map<string, number | null>();
@@ -260,12 +276,6 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
   }, [popped]);
 
   const factoryName = detail.data?.factory.name ?? "…";
-  // Targets are what makes a plan a plan — a factory with products to
-  // build has one to re-solve whether or not any recipe was ever
-  // recorded against it. Counting recipes instead reads as "nothing
-  // planned here" on a factory whose plan predates those being saved,
-  // which is exactly the plan most in need of the button.
-  const hasPlan = (working?.targets.length ?? 0) > 0;
   const currentTier = playthrough.data?.currentTier ?? 0;
 
   const reoptimize = () => {
@@ -532,17 +542,18 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
           </div>
         )}
         {graph && <PlanSinkSummary graph={graph} />}
-        {graph && <PlanWarningsBanner warnings={graph.warnings} />}
+        {graph && <PlanWarningsBanner warnings={graph.warnings} onRaiseRate={designer.setTargetIpm} />}
         {graph && <UncollectedAltsBanner names={graph.uncollectedAlts} />}
       </div>
 
       <div className="relative min-h-0 flex-1">
-        {working && working.targets.length === 0 ? (
+        {working && working.targets.length === 0 && !firstProductSkipped ? (
           <FirstProductModal
             factoryName={factoryName}
             firstRun={firstRun ?? false}
             onConfirm={(itemId, ipm) => designer.addTarget(itemId, ipm)}
             onDeleteFactory={() => deleteFactory.mutate(factoryId, { onSuccess: onDeleted })}
+            onSkip={() => setFirstProductSkipped(true)}
           />
         ) : graph ? (
           <PlanGraphCanvas

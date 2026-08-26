@@ -201,6 +201,18 @@ describe("<AddPowerGenForm />", () => {
     );
   });
 
+  it("gives the Count and Clock % inputs their own accessible names, not just a floating label", () => {
+    // Each input already gets its name from the wrapping `<label>` — no
+    // `aria-label` needed. This pins that association so a refactor
+    // (e.g. splitting the label's `<span>` and `<input>` apart) can't
+    // quietly drop it and leave a screen reader announcing "spin
+    // button" twice, the way every other number field in the app
+    // (ClockInput, EditPowerGenModal) never does.
+    renderForm();
+    expect(screen.getByRole("spinbutton", { name: "Count" })).toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "Clock %" })).toBeInTheDocument();
+  });
+
   it("tells the caller a row landed, so a screen that hides the form can", async () => {
     const onSubmitted = vi.fn();
     const user = userEvent.setup();

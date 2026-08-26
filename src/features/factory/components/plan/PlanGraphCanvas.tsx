@@ -11,6 +11,7 @@ import {
   useNodesInitialized,
   useNodesState,
   useReactFlow,
+  useViewport,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 // dagre ships as CJS — `import * as` keeps the namespace shape stable
@@ -35,6 +36,7 @@ import type {
 import type { FilterOption } from "@/shared/ui/FilterSelect";
 import type { Recipe } from "@/features/library/types";
 
+import { altRawIntroductions } from "./altRawIntroductions";
 import {
   ByproductNodeCard,
   ImportNodeCard,
@@ -93,13 +95,17 @@ const EMPHASIS_CLASS: Record<PlanEmphasis, string> = {
 };
 
 function PlanFlowNodeComponent({ data }: { data: PlanFlowData }) {
-  const card = renderPlanCard(data);
+  // Read here, not inside the card components: every other card is
+  // unit-tested without a ReactFlow context, and only the recipe
+  // card's "import instead" link needs the live zoom.
+  const { zoom } = useViewport();
+  const card = renderPlanCard(data, zoom);
   return (
     <div className={`transition-opacity ${EMPHASIS_CLASS[data.emphasis]}`}>{card}</div>
   );
 }
 
-function renderPlanCard(data: PlanFlowData) {
+function renderPlanCard(data: PlanFlowData, zoom: number) {
   const { planNode, canvas } = data;
   switch (planNode.kind) {
     case "recipe": {
@@ -131,13 +137,26 @@ function renderPlanCard(data: PlanFlowData) {
       const existingProducer = canvas.graph.existingProducers.find(
         (p) => p.nodeKey === planNode.nodeKey,
       );
+      // The optimizer picks recipes on their merits alone — this
+      // never feeds back into that choice, it only names the raw-claim
+      // trade an alt made so a manual switch is informed rather than a
+      // surprise miner.
+      const unclaimedRaw = altRawIntroductions(canvas.graph).find(
+        (u) => u.nodeKey === planNode.nodeKey,
+      );
+      const standardRecipeId = canvas.recipesByOutput
+        .get(planNode.itemId)
+        ?.find((r) => !r.isAlt)?.id;
       return (
         <RecipeStepNodeCard
           node={planNode}
           recipeOptions={options}
           exportIpm={canvas.exportByItem.get(planNode.itemId) ?? null}
+          zoom={zoom}
           uncollected={activeUncollected}
           existingProducer={existingProducer}
+          unclaimedRawNames={unclaimedRaw?.unclaimedRawNames ?? []}
+          standardRecipeId={standardRecipeId}
           importPending={canvas.importPendingItemIds?.has(planNode.itemId) ?? false}
           onSwapRecipe={canvas.onSwapRecipe}
           onOpenSources={canvas.onOpenSources}

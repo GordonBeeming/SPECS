@@ -95,6 +95,25 @@ describe("<NodeRow />", () => {
     expect(screen.getByText("240 ipm")).toBeInTheDocument();
   });
 
+  it("shows the ipm chip's actual fraction instead of rounding it away, matching the map", () => {
+    // The map's marker and popover render a claim's ipm to one decimal
+    // (see `num()` in @/shared/format/rates) — this chip used to round
+    // to a whole number, so the same 22.5/min claim read "23 ipm" here
+    // and "22.5 ipm" on the map for the same node.
+    const fractional: ResourceNodeRow = { ...claimedMk2, itemsPerMinute: 22.5 };
+    renderWithProviders(<NodeRow row={fractional} factories={[]} index={0} preferredMinerId={null} />);
+    expect(screen.getByText("22.5 ipm")).toBeInTheDocument();
+    expect(screen.queryByText("23 ipm")).toBeNull();
+  });
+
+  it("still reads a whole-number ipm claim cleanly, with no trailing .0", () => {
+    // The positive control for the fix above: `num()` must not turn
+    // every claim's ipm into a decimal, only the ones that need it.
+    renderWithProviders(<NodeRow row={claimedMk2} factories={[]} index={0} preferredMinerId={null} />);
+    expect(screen.getByText("240 ipm")).toBeInTheDocument();
+    expect(screen.queryByText("240.0 ipm")).toBeNull();
+  });
+
   it("shows the clock badge's actual fraction instead of rounding it away (#51)", () => {
     // 100% and other whole numbers pass whether the badge rounds or
     // not — this pins a genuine non-whole clock, which used to render

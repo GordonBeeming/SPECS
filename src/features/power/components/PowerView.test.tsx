@@ -987,4 +987,126 @@ describe("<PowerView />", () => {
     // the enabled state.
     expect(screen.queryByPlaceholderText("Pick a generator…")).toBeNull();
   });
+
+  it("deletes every row in a duplicate group on confirm, not just the first", async () => {
+    // This table's delete used to hand-roll its own two-click arm/confirm
+    // rather than using `ConfirmDeleteButton`, so it inherited none of
+    // that component's fix — including that it deletes a whole *group*
+    // in one confirm, which this pins now that it goes through the
+    // shared component.
+    vi.spyOn(playthroughApi, "current").mockResolvedValue({
+      id: "p",
+      displayName: "Run",
+      gameVersion: "1.1",
+      createdAt: "2026-05-10T00:00:00Z",
+      currentTier: 0,
+      currentMilestoneProgress: 0,
+    });
+    vi.spyOn(factoryApi, "list").mockResolvedValue([
+      {
+        id: "iron",
+        name: "Iron Works",
+        worldX: 0,
+        worldY: 0,
+        createdAt: "2026-05-10T00:00:00Z",
+        updatedAt: "2026-05-10T00:00:00Z",
+        machineCount: 6,
+      },
+    ]);
+    const row = (id: string) => ({
+      id,
+      factoryId: "iron",
+      generatorId: "Build_GeneratorBiomass_C",
+      fuelItemId: "Desc_Leaves_C",
+      count: 4,
+      clockPct: 100,
+      createdAt: "2026-05-10T00:00:00Z",
+      updatedAt: "2026-05-10T00:00:00Z",
+    });
+    vi.spyOn(powerApi, "list").mockResolvedValue([row("g1"), row("g2")]);
+    vi.spyOn(powerApi, "listAll").mockResolvedValue([]);
+    vi.spyOn(powerApi, "balance").mockResolvedValue({
+      factoryId: "iron",
+      generatedMw: 40,
+      consumedMw: 24,
+      netMw: 16,
+      fuelFlows: [],
+    });
+    vi.spyOn(powerApi, "listBalances").mockResolvedValue([
+      { factoryId: "iron", generatedMw: 40, consumedMw: 24, netMw: 16, fuelFlows: [] },
+    ]);
+    const remove = vi.spyOn(powerApi, "remove").mockResolvedValue(undefined);
+
+    renderWithProviders(<PowerView />);
+    await screen.findByText("8");
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove generator" }));
+    fireEvent.click(screen.getByRole("button", { name: /click to confirm remove generator/i }));
+
+    await waitFor(() => {
+      expect(remove).toHaveBeenCalledWith("g1");
+      expect(remove).toHaveBeenCalledWith("g2");
+    });
+    expect(remove).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the delete armed well past 3 seconds instead of auto-disarming", async () => {
+    // The positive control for dropping this table's own duplicate of
+    // the 3-second auto-disarm timer #147 already removed from
+    // `ConfirmDeleteButton` itself.
+    vi.spyOn(playthroughApi, "current").mockResolvedValue({
+      id: "p",
+      displayName: "Run",
+      gameVersion: "1.1",
+      createdAt: "2026-05-10T00:00:00Z",
+      currentTier: 5,
+      currentMilestoneProgress: 0,
+    });
+    vi.spyOn(factoryApi, "list").mockResolvedValue([
+      {
+        id: "f1",
+        name: "Coal Power Plant",
+        worldX: 0,
+        worldY: 0,
+        createdAt: "2026-05-10T00:00:00Z",
+        updatedAt: "2026-05-10T00:00:00Z",
+        machineCount: 0,
+      },
+    ]);
+    vi.spyOn(powerApi, "list").mockResolvedValue([
+      {
+        id: "g1",
+        factoryId: "f1",
+        generatorId: "Build_GeneratorCoal_C",
+        fuelItemId: "Desc_Coal_C",
+        count: 4,
+        clockPct: 100,
+        createdAt: "2026-05-10T00:00:00Z",
+        updatedAt: "2026-05-10T00:00:00Z",
+      },
+    ]);
+    vi.spyOn(powerApi, "listAll").mockResolvedValue([]);
+    vi.spyOn(powerApi, "balance").mockResolvedValue({
+      factoryId: "f1",
+      generatedMw: 300,
+      consumedMw: 60,
+      netMw: 240,
+      fuelFlows: [],
+    });
+    vi.spyOn(powerApi, "listBalances").mockResolvedValue([
+      { factoryId: "f1", generatedMw: 300, consumedMw: 60, netMw: 240, fuelFlows: [] },
+    ]);
+    const remove = vi.spyOn(powerApi, "remove").mockResolvedValue(undefined);
+
+    renderWithProviders(<PowerView />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove generator" }));
+
+    await new Promise((resolve) => setTimeout(resolve, 3200));
+
+    expect(
+      screen.getByRole("button", { name: /click to confirm remove generator/i }),
+    ).toBeInTheDocument();
+    expect(remove).not.toHaveBeenCalled();
+  }, 10000);
 });

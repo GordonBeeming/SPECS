@@ -103,6 +103,15 @@ export type PlanWarning =
   | { kind: "rawShort"; itemId: string; itemName: string; demandIpm: number; claimedIpm: number }
   | { kind: "importUnsourced"; itemId: string; itemName: string; ipm: number }
   | { kind: "importShort"; itemId: string; itemName: string; gapIpm: number }
+  | {
+      kind: "exportOverTarget";
+      itemId: string;
+      itemName: string;
+      /** The slice the target declares for other factories. */
+      exportIpm: number;
+      /** What the plan is sized to make — the ceiling an export can honour. */
+      producedIpm: number;
+    }
   | { kind: "fluidSurplus"; itemId: string; itemName: string; ipm: number }
   | { kind: "optimizerFellBack"; reason: string }
   | {

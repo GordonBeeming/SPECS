@@ -98,9 +98,56 @@ here and references brand tokens (no slice should hard-code colours).
 - `Card` — raised surface with subtle border. Default padding `p-5`.
 - `Badge` — pill with `neutral / success / warning / danger` tones. Colour is
   never the only signal — pair with a Lucide icon.
+- `Dialog` — the modal contract, in one place. See below.
+- `ConfirmDeleteButton` — the two-click delete. See below.
 
 Add new primitives sparingly: a primitive only earns its slot if 2+ slices use
 it. Otherwise keep it inside the slice.
+
+### `Dialog`
+
+Every modal in the app shares one contract, and it lives here rather than being
+re-derived per screen: a `fixed inset-0 z-50 bg-black/40` backdrop carrying
+`role="dialog" aria-modal="true"`, a `Card` inside it with an `<h2>` title wired
+through `aria-labelledby` and a top-right `X` (`aria-label="Close"`), Escape via
+a window listener, backdrop click, focus moved in on open and handed back to the
+opening control on close.
+
+`fixed`, not `absolute`, is load-bearing. A scrim positioned against a flex child
+covers only that child, so the header and app shell stay live behind a dialog
+that looks modal, and anything reachable from them can be operated while the
+dialog is still asking its question.
+
+**Initial focus** goes to `initialFocusRef` if given, then the first focusable
+element in `children`, then the first in `footer`, then the dialog surface.
+Content comes before footer because a dialog usually exists to collect
+something, and the thing it collects is in the content. Focusing the action row
+instead pushes every consumer into ordering its buttons defensively, so that the
+control focus lands on is at least a safe one.
+
+`dismissible={false}` removes the backdrop-click exit only. Escape and the close
+control stay live, so a dialog mid-mutation can refuse a stray click without
+becoming a trap.
+
+### `ConfirmDeleteButton`
+
+Tauri 2's webview suppresses `window.confirm()`, so a `confirm() ? delete : noop`
+site silently does nothing. Every delete uses two clicks instead: the first arms,
+the second fires.
+
+**Arming never expires on a clock.** It clears on Escape, on blur, or on a
+pointerdown outside the button. A timed auto-disarm asks the person to notice,
+read and click again inside one window, which is a shorter budget than the pause
+it takes to notice the button changed at all.
+
+The armed state announces itself twice over, from one element: a sibling
+`role="status" aria-live="polite"` span, empty and `sr-only` while idle, becomes
+visible "Click again to confirm" text once armed. A trackpad user with no hover
+gets the same information a screen-reader user does, and the idle case costs
+nothing.
+
+Do not hand-roll this pattern beside the primitive. A duplicate implementation
+inherits none of the above, and a grep for the component's name will not find it.
 
 ## React Flow styling
 
@@ -166,6 +213,19 @@ node markers + draggable factory pins.
   Purity colours: Pure `#facc15` (gold), Normal `#94a3b8` (silver),
   Impure `#b45309` (copper). Tooltip carries resource name + purity +
   current ipm when claimed.
+- **Rates render at one decimal everywhere**, through the shared `num()`
+  formatter, markers and popover badges included. Rounding a claim to a whole
+  number makes a marker reading "23 ipm" impossible to line up against a plan
+  asking for 22.2/min, and the two surfaces have to agree or the comparison is
+  guesswork.
+- **A marker's click opens its card.** That holds for water extractor groups as
+  well as resource nodes — anything else has to be a control that says what it
+  does. Lock and unlock live on a labelled button inside the card, not on the
+  marker's primary click, and the marker's tooltip names the gestures it still
+  carries.
+- **A layer turns itself on when something is placed on it.** Saving a water
+  extractor group with "Show water extractors" off would otherwise make the
+  thing just placed vanish with no cue.
 - **Factory pins** are rounded chips with the factory's icon + name.
   The icon sits on a light `fg/20` disc — dark item renders (Modular
   Engine, coal) disappear straight onto the dark chip without it; the
@@ -319,6 +379,28 @@ is clicked — the sidebar hides, a back button returns to where the
 user came from. The word "derive" never
 appears in the UI; the feature is the **Production plan**, compute
 is automatic on every edit, and the only verb is **Save plan**.
+
+Two conventions the graph and its panels share:
+
+- **A callout on a node card is bordered and tinted from one token**, at
+  `border-<tone>/40 bg-<tone>/10` with a Lucide icon. The accent tone carries an
+  offer the plan is making ("this factory already makes it — import instead");
+  the warning tone carries a cost the plan has accepted on the player's behalf,
+  such as an alternate recipe pulling in a raw resource this factory does not
+  claim. Same shape, different tone, so the two read as a family rather than as
+  unrelated boxes.
+- **An inline action inside a sentence is underlined**, dotted and offset in the
+  warning tone when the sentence is a shortfall, solid in the accent tone
+  otherwise. A phrase that reads as a call to action has to be one. Plain text
+  saying "(claim more nodes)", repeated once per shortfall row, is worse than
+  saying nothing, because it sends the player looking for a control that is not
+  there.
+
+A control that changes nothing is a defect, not a cosmetic issue. A number field
+either moves the plan or says why it cannot, and a rate that opens on a flat
+default regardless of the item is one confirm away from a factory nobody asked
+for — 60/min of Encased Industrial Beam is 240 Steel Beam and 300 Concrete.
+Default a rate to one machine's output at 100% for the item actually chosen.
 
 Layout, top to bottom:
 

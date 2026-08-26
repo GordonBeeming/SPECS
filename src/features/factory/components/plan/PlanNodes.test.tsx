@@ -64,7 +64,13 @@ const shutSource: ExistingProducerSource = { ...openSource, remainingIpm: 0 };
 const recipeCardProps = {
   recipeOptions: [],
   exportIpm: null as number | null,
+  // 1 = the neutral case: no counter-scale, matching how every other
+  // test in this file that isn't specifically about zoom already renders.
+  zoom: 1,
   uncollected: false,
+  // Empty = the neutral case: no unclaimed-raw-resource notice,
+  // matching how every other test in this file already renders.
+  unclaimedRawNames: [] as string[],
   onSwapRecipe: vi.fn(),
   onOpenSources: vi.fn(),
   onStartExport: vi.fn(),
@@ -272,6 +278,73 @@ describe("RecipeStepNodeCard", () => {
     expect(screen.getByText("import instead")).toBeDisabled();
   });
 
+  // jsdom never lays out real pixels — `getBoundingClientRect` returns
+  // all zeros regardless of CSS, so no test here can measure an actual
+  // rendered rect. What it can check, and what these do, is the
+  // formula that determines that rect once a real browser applies the
+  // canvas's own `scale(zoom)` on top: the overlay's own width/height
+  // (read from its inline style, which jsdom does track) times `zoom`
+  // must clear 24 CSS px, at every zoom, not just the reported one.
+  it("sizes the import-instead hit area to reach 24 CSS px after the canvas transform, at any zoom", () => {
+    // 46×9 CSS px at fit-view zoom is well under WCAG 2.5.8's 24×24
+    // minimum, and the button's own text box stays well under 24px
+    // tall even at 100% zoom — restoring the zoom-1 size on its own
+    // isn't enough, hence sizing a dedicated hit area instead.
+    for (const zoom of [0.2, 0.375, 1, 2]) {
+      const { unmount } = render(
+        <RecipeStepNodeCard
+          node={{ ...recipeNode, isTarget: false, targetIpm: null }}
+          {...recipeCardProps}
+          zoom={zoom}
+          existingProducer={{
+            nodeKey: "recipe:Desc_Cable_C",
+            itemId: "Desc_Cable_C",
+            itemName: "Cable",
+            localIpm: 60,
+            sources: [openSource],
+          }}
+        />,
+      );
+      const overlay = screen
+        .getByText("import instead")
+        .querySelector('span[aria-hidden="true"]') as HTMLElement;
+      const widthPx = Number.parseFloat(overlay.style.width);
+      const heightPx = Number.parseFloat(overlay.style.height);
+      expect(widthPx * zoom).toBeGreaterThanOrEqual(24 - 1e-6);
+      expect(heightPx * zoom).toBeGreaterThanOrEqual(24 - 1e-6);
+      unmount();
+    }
+  });
+
+  it("keeps the hit area out of flow, so it can never push or paint over neighbouring text", () => {
+    // A counter-scale on the button itself was the earlier approach,
+    // and it painted the enlarged text straight over its neighbours at
+    // low zoom — `transform` doesn't change the layout box underneath
+    // it. Positioning the hit area absolutely is what removes it from
+    // flow entirely, so the button's own box (and everything around
+    // it) is untouched regardless of how large the hit area gets.
+    render(
+      <RecipeStepNodeCard
+        node={{ ...recipeNode, isTarget: false, targetIpm: null }}
+        {...recipeCardProps}
+        zoom={0.2}
+        existingProducer={{
+          nodeKey: "recipe:Desc_Cable_C",
+          itemId: "Desc_Cable_C",
+          itemName: "Cable",
+          localIpm: 60,
+          sources: [openSource],
+        }}
+      />,
+    );
+    const button = screen.getByText("import instead");
+    // The button's own box carries no transform or explicit size —
+    // only the overlay grows.
+    expect(button).not.toHaveAttribute("style");
+    const overlay = button.querySelector('span[aria-hidden="true"]') as HTMLElement;
+    expect(overlay.className.split(" ")).toContain("absolute");
+  });
+
   it("doesn't offer an existing-producer import for a target — the target is the product", () => {
     render(
       <RecipeStepNodeCard
@@ -358,6 +431,38 @@ describe("RecipeStepNodeCard", () => {
     await user.click(screen.getByRole("combobox"));
     await user.click(await screen.findByRole("option", { name: /Insulated Cable/ }));
     expect(onSwap).toHaveBeenCalledWith("Desc_Cable_C", "Recipe_Alternate_Cable_C");
+  });
+
+  it("names an unclaimed raw resource an alt's chain reaches, and offers the base recipe", async () => {
+    // The reported case: Alternate: Fine Concrete pulled in Raw
+    // Quartz for a factory with none claimed, to save a modest
+    // amount of Limestone.
+    const user = userEvent.setup();
+    const onSwap = vi.fn();
+    render(
+      <RecipeStepNodeCard
+        node={{ ...recipeNode, isTarget: false, targetIpm: null, isAlt: true }}
+        {...recipeCardProps}
+        unclaimedRawNames={["Raw Quartz"]}
+        standardRecipeId="Recipe_Concrete_C"
+        onSwapRecipe={onSwap}
+      />,
+    );
+    expect(screen.getByText(/needs Raw Quartz, which you don't claim here/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Switch to base recipe" }));
+    expect(onSwap).toHaveBeenCalledWith("Desc_Cable_C", "Recipe_Concrete_C");
+  });
+
+  it("says nothing when the step's chain stays inside claimed resources", () => {
+    // Positive control for the test above: same alt, nothing unclaimed.
+    render(
+      <RecipeStepNodeCard
+        node={{ ...recipeNode, isTarget: false, targetIpm: null, isAlt: true }}
+        {...recipeCardProps}
+        unclaimedRawNames={[]}
+      />,
+    );
+    expect(screen.queryByText(/which you don't claim here/)).not.toBeInTheDocument();
   });
 });
 

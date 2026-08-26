@@ -223,6 +223,21 @@ pub enum PlanWarning {
         item_name: String,
         gap_ipm: f32,
     },
+    /// A target offers more for export than the plan makes of it. A
+    /// target's `ipm` is the full rate including its export slice, so
+    /// the surplus is a wish: only `produced_ipm` ever leaves the
+    /// factory however the slice is declared, and the links other
+    /// factories draw against it come up short.
+    ///
+    /// Saveable on purpose — declaring the export first and raising the
+    /// rate after is a normal way to work — but it belongs on the
+    /// designer's own banner rather than waiting for a validation run.
+    ExportOverTarget {
+        item_id: String,
+        item_name: String,
+        export_ipm: f32,
+        produced_ipm: f32,
+    },
     /// A liquid byproduct nobody consumes — solids can go to the sink,
     /// a stranded fluid stalls the whole line in game.
     FluidSurplus {

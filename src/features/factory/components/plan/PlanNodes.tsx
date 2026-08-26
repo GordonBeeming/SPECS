@@ -75,6 +75,12 @@ export interface RecipeStepNodeProps {
   recipeOptions: FilterOption[];
   /** The target's current export slice (null/undefined = none). */
   exportIpm: number | null;
+  /** The graph pane's current zoom, 1 at 100%. Node cards live inside
+   * the pane's own CSS transform, so a small control shrinks in
+   * lockstep with the canvas — only "import instead" needs to counter
+   * it, since it's the one small enough to fall under WCAG 2.5.8's
+   * 24×24 CSS px minimum at a typical fit-view zoom. */
+  zoom: number;
   /** True when this node's *active* recipe is a tier-reachable alt the
    * playthrough hasn't scanned yet — the same fact the recipe picker
    * already flags per option, read for the recipe actually in use. */
@@ -83,6 +89,13 @@ export interface RecipeStepNodeProps {
    * exists — absent means nothing to suggest, not "nobody else makes
    * this" (the check isn't run everywhere a graph is read). */
   existingProducer?: ExistingProducer;
+  /** Raw resources this step's active alt reaches that the factory
+   * hasn't claimed a node for — empty on a standard-recipe step, or
+   * an alt whose chain stays inside what's already claimed. */
+  unclaimedRawNames: string[];
+  /** This item's standard (non-alt) recipe id, when one exists — the
+   * target of the "Switch to base recipe" action below. */
+  standardRecipeId?: string;
   /** True while this item's import is being set up — the producer's
    * export slice is a server round-trip, and a button that sits there
    * looking unclicked is the whole complaint the offer was meant to
@@ -109,8 +122,11 @@ export function RecipeStepNodeCard({
   node,
   recipeOptions,
   exportIpm,
+  zoom,
   uncollected,
   existingProducer,
+  unclaimedRawNames,
+  standardRecipeId,
   importPending,
   onSwapRecipe,
   onOpenSources,
@@ -126,6 +142,19 @@ export function RecipeStepNodeCard({
   // What taking the offer actually costs, decided in one place so the
   // label and the click can't tell different stories.
   const offerPlan = topSource ? planImportFromProducer(topSource, node.outputIpm) : null;
+  // "import instead" is a link's worth of text, and at fit-view zoom
+  // that measured 46×9 CSS px — well under WCAG 2.5.8's 24×24 minimum,
+  // with a miss reading as silence (nothing moves either way). A
+  // counter-scale on the button itself would fix the hit box but
+  // paint the enlarged text straight over its neighbours — transform
+  // is a paint-time operation, so the layout underneath stays sized
+  // to the original box regardless. This instead sizes an invisible,
+  // absolutely-positioned overlay to `24px / zoom`: out of flow, so
+  // it costs no layout and can't overlap anything, and pre-scaled so
+  // the ambient canvas transform lands it at exactly 24 CSS px on
+  // screen at any zoom, without assuming anything about the button's
+  // own natural size.
+  const hitAreaPx = zoom > 0 ? 24 / zoom : 24;
   return (
     <div
       className={`rounded-md border bg-bg-raised p-3 text-xs shadow-sm ${
@@ -201,9 +230,18 @@ export function RecipeStepNodeCard({
                 type="button"
                 disabled={importPending}
                 onClick={() => onImportFromProducer(node.itemId, topSource, node.outputIpm)}
-                className="font-medium text-accent hover:underline disabled:opacity-50"
+                className="relative inline-block font-medium text-accent hover:underline disabled:opacity-50"
               >
                 import instead
+                {/* Out-of-flow hit area, not a visible mark — sized so
+                    the ambient canvas transform always lands it at
+                    24 CSS px, centred over the button regardless of
+                    the button's own (much smaller, at low zoom) box. */}
+                <span
+                  aria-hidden="true"
+                  className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+                  style={{ width: hitAreaPx, height: hitAreaPx }}
+                />
               </button>
             </span>
           </div>
@@ -229,6 +267,32 @@ export function RecipeStepNodeCard({
               </span>
             </div>
           )}
+        </div>
+      )}
+
+      {/* The optimizer picks recipes on their merits — this never
+          feeds back into that choice, it only names the trade so
+          switching is an informed pick rather than a surprise miner
+          and belt for a resource this factory has nothing else to do
+          with. */}
+      {unclaimedRawNames.length > 0 && (
+        <div className="mt-2 flex items-start gap-1.5 rounded border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11px] text-fg-muted">
+          <TriangleAlert className="mt-0.5 h-3 w-3 shrink-0 text-warning" />
+          <span className="min-w-0">
+            This recipe needs {unclaimedRawNames.join(", ")}, which you don't claim here.
+            {standardRecipeId && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  onClick={() => onSwapRecipe(node.itemId, standardRecipeId)}
+                  className="font-medium text-warning hover:underline"
+                >
+                  Switch to base recipe
+                </button>
+              </>
+            )}
+          </span>
         </div>
       )}
 
