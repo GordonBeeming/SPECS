@@ -81,7 +81,7 @@ export function PlaythroughSwitcher() {
       <Button
         variant="ghost"
         onClick={() => setOpen((v) => !v)}
-        aria-haspopup="true"
+        aria-haspopup="dialog"
         aria-expanded={open}
       >
         <FolderOpen className="h-4 w-4" />

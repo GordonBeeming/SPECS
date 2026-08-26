@@ -27,6 +27,7 @@ import { useCurrentPlaythrough } from "@/features/playthrough/hooks/usePlaythrou
 import { invoke } from "@/shared/tauri/invoke";
 import { Icon } from "@/shared/ui/Icon";
 import { useRaiseExportTarget } from "../../hooks/useRaiseExportTarget";
+import { deriveSourceRowMetrics } from "./sourceRowMetrics";
 import { warningLine } from "./PlanWarningsBanner";
 import { RaiseTally } from "./RaiseTally";
 import { FLOW_EPS, isReportable, rate } from "@/shared/format/rates";
@@ -600,72 +601,23 @@ export function SourcesPanel({
           {externals.map((src) => {
             const sourceId = src.sourceFactoryId;
             const distanceM = sourceId ? distanceById.get(sourceId) ?? null : null;
-            const supplying = sourceId ? resolvedBySource.get(sourceId) ?? 0 : 0;
             const product = sourceId ? productByFactory.get(sourceId) ?? null : null;
-            const remainingFromOffer = product?.remainingIpm ?? 0;
-            // A cap raised past what the exporter can actually spare
-            // reads as fully covered here — the solver "assigns" the
-            // full cap to its spec even when only part of it is
-            // deliverable. The backend now flags this too, in its own
-            // `importShort` warning, but only as one aggregate across
-            // every spec on this item, not per row — the plan's own
-            // banner already renders that unchanged. This catches it
-            // straight from the offer query instead — a live read of
-            // the exporter's own plan, independent of whatever this
-            // factory's graph currently believes — so `needed` can
-            // name the cap itself as the ask, precisely on the row
-            // actually responsible. Skipped once `unassignedIpm` is
-            // already reporting a gap on its own: the solver has that
-            // case right (the "topping up" scenario below), and the
-            // maths there trusts its number over a second guess.
-            const capOverSupply =
-              sourceId !== null &&
-              product !== null &&
-              src.ipmCap !== null &&
-              src.ipmCap > remainingFromOffer + FLOW_EPS &&
-              !isReportable(unassignedIpm);
-            // How much this source would have to send for nothing to be
-            // left over. A cap raised past what's really on offer is
-            // itself the ask — the user already said how much they
-            // want. Otherwise it's what this source sends now plus
-            // everything nobody covers: which of several short sources
-            // gets raised is the user's pick, and raising any one of
-            // them closes the gap, so each row offers to close all of
-            // it rather than a share that only helps if every other row
-            // is raised too.
-            const needed = capOverSupply ? (src.ipmCap as number) : supplying + unassignedIpm;
-            // `supplying` is the graph's own resolved figure — exactly
-            // the number a bad cap talked the solver into, so the
-            // capOverSupply branch measures the gap against the offer's
-            // real remaining slice instead of trusting it.
-            const gapIpm = capOverSupply ? needed - remainingFromOffer : unassignedIpm;
-            const shortHere = sourceId !== null && (capOverSupply || isReportable(unassignedIpm));
-            // Whether raising this source can succeed at all — see the
-            // add-source list for why the rates can't stand in for it.
-            const hasTarget = product?.hasTarget ?? true;
-            // Its machines already make enough; the export slice is the
-            // only thing in the way, so this costs the exporter nothing.
-            // `spare` has this factory's own draw taken out of it, so it
-            // goes back in before comparing against what we're asking
-            // it to send us. Gated on `hasTarget` too — nothing here
-            // should offer to raise a source that has no target. The
-            // capOverSupply branch compares the offer's own spare
-            // straight against `needed`, same as the add-source list
-            // does for a source not yet relied on — `supplying` isn't
-            // added back in here for the same reason it's dropped from
-            // `gapIpm` above.
-            const canOpenViaExport =
-              product !== null &&
-              hasTarget &&
-              (capOverSupply
-                ? product.spareIpm >= needed - FLOW_EPS
-                : product.spareIpm + supplying >= needed - FLOW_EPS);
-            // An explicit cap the raise would otherwise be powerless
-            // against — lifting the exporter's target does nothing while
-            // this row refuses to take more than the old number. Never
-            // true in the capOverSupply branch: `needed` there already
-            // is the cap.
-            const bindingCap = src.ipmCap !== null && src.ipmCap < needed - FLOW_EPS;
+            const {
+              supplying,
+              capOverSupply,
+              needed,
+              gapIpm,
+              shortHere,
+              hasTarget,
+              canOpenViaExport,
+              bindingCap,
+            } = deriveSourceRowMetrics({
+              sourceId,
+              ipmCap: src.ipmCap,
+              resolvedBySource,
+              product,
+              unassignedIpm,
+            });
             const isPending = sourceId !== null && raising(sourceId);
             return (
               <li key={src.index} className="rounded-md border border-border">
@@ -791,9 +743,18 @@ export function SourcesPanel({
                         canOpenViaExport ? "Open" : "Raise"
                       } ${factoryNames.get(sourceId) ?? sourceId}'s ${itemName} export to ${rate(
                         needed,
-                      )} — what it sends you now plus the ${rate(gapIpm)} nothing covers${
-                        bindingCap ? ", and lift this row's cap to match" : ""
-                      }`}
+                      )} — ${
+                        // Outside capOverSupply, needed = supplying +
+                        // gapIpm, so naming both halves is accurate. Inside
+                        // it, needed is the row's own cap and gapIpm is
+                        // measured against the offer's real remaining
+                        // slice, not supplying — a sentence built from
+                        // supplying + gapIpm there names a total that
+                        // doesn't add up to what's being asked for.
+                        capOverSupply
+                          ? `this row's own cap already asks for ${rate(gapIpm)} more than it can send`
+                          : `what it sends you now plus the ${rate(gapIpm)} nothing covers`
+                      }${bindingCap ? ", and lift this row's cap to match" : ""}`}
                       className="flex shrink-0 items-center gap-1 rounded border border-warning/50 px-1.5 py-0.5 text-[11px] font-medium text-warning hover:bg-warning/10 disabled:opacity-50"
                     >
                       {isPending ? (

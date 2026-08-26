@@ -66,3 +66,15 @@ export function altRawIntroductions(graph: PlanGraph): AltRawIntroduction[] {
   }
   return results;
 }
+
+/**
+ * The same result, keyed by node. The canvas renders one card per
+ * node and needs its own entry (or none) — walking the array with
+ * `.find()` per card turns one graph-wide DFS into one per recipe
+ * node on every pan/zoom frame; a map built once per graph keeps the
+ * per-card lookup at O(1) and keeps each node's own entry from ever
+ * being read against a different one.
+ */
+export function altRawIntroductionsByNode(graph: PlanGraph): Map<string, AltRawIntroduction> {
+  return new Map(altRawIntroductions(graph).map((intro) => [intro.nodeKey, intro]));
+}

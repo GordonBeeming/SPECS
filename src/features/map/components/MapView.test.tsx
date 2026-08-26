@@ -367,6 +367,29 @@ describe("clampRestoredTransform — a saved view can't expose canvas on restore
     const saved = { scale: 1.2, x: -100, y: -500 }; // scale > cover-fit; both axes already in bounds
     expect(clampRestoredTransform(saved, rect)).toBe(saved);
   });
+
+  it("pulls both axes back from the far edge when the content runs past the viewport on both sides", () => {
+    // Neither case above puts content past the viewport on an axis, so
+    // the far-edge floor (Math.max(viewport - content, pos)) never
+    // actually ran — a saved view that was panned past the far edge
+    // would restore off the map and both cases would still pass. Here
+    // content (4096) exceeds both viewport dimensions, and both saved
+    // positions sit past the point that floor allows.
+    const rect = { width: 1000, height: 800 };
+    const saved = { scale: 2, x: -5000, y: -4000 }; // scale already above cover-fit; unaffected here
+    expect(clampRestoredTransform(saved, rect)).toEqual({ scale: 2, x: -3096, y: -3296 });
+  });
+
+  it("still clamps the far edge when the restored scale is the one bumped up to the cover-fit cap", () => {
+    // Wide enough that coverFitScale's own upper bound (6) governs
+    // rather than the width/height ratio — content ends up narrower
+    // than this viewport's width (centred instead of edge-clamped) but
+    // taller than its height, so the far-edge floor still has to hold
+    // on that axis using a scale the input transform never asked for.
+    const rect = { width: 15000, height: 4000 };
+    const saved = { scale: 0.3, x: 0, y: -50000 };
+    expect(clampRestoredTransform(saved, rect)).toEqual({ scale: 6, x: 1356, y: -8288 });
+  });
 });
 
 describe("popoverAnchor", () => {

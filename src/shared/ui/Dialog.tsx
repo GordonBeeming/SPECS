@@ -56,6 +56,36 @@ export function Dialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  // Traps Tab inside the dialog per the WAI-ARIA APG modal pattern: an
+  // opaque scrim covers the rest of the app, so without this a Tab past
+  // the last control reaches controls a sighted keyboard user can't see
+  // are still live behind it. Wraps at the edges only — everything
+  // between the first and last focusable control still tabs normally.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const node = dialogRef.current;
+      if (!node) return;
+      const focusable = Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || !node.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !node.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
   // The cleanup (not a separate "on close" branch) is what hands focus
   // back to the opener, so it fires whether the parent flips `open` back
   // to false or unmounts the Dialog outright — both are valid ways a
@@ -94,7 +124,7 @@ export function Dialog({
       aria-modal="true"
       aria-labelledby={titleId}
       tabIndex={-1}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 outline-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-fg/30 p-4 outline-none backdrop-blur-sm"
       onClick={dismissible ? onClose : undefined}
     >
       <Card className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>

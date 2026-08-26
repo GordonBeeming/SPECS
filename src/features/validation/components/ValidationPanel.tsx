@@ -4,6 +4,7 @@ import { Button } from "@/shared/ui/Button";
 import { openPlanDesigner, useNavStore } from "@/shared/nav-store";
 import type { PlanWarning } from "@/features/planner/types";
 import { nodeDisplayLabel } from "@/features/resources/display";
+import { rate } from "@/shared/format/rates";
 
 import { floorClockPct } from "../clock";
 import { useValidation } from "../hooks/useValidation";
@@ -327,6 +328,12 @@ function planWarningText(w: PlanWarning): string {
       return `${w.itemName} import (${w.ipm.toFixed(1)}/min) has no source`;
     case "importShort":
       return `${w.itemName} import short by ${w.gapIpm.toFixed(1)}/min`;
+    // Word for word what the plan designer's own banner says. The two
+    // surfaces report the same breach, and a player who reads one
+    // sentence here and a different one there goes looking for two
+    // problems.
+    case "localCapExceeded":
+      return `${w.itemName} — capped at ${rate(w.capIpm)} here, and this plan needs ${rate(w.neededIpm)}`;
     case "exportOverTarget":
       return `${w.itemName} exports ${w.exportIpm.toFixed(1)}/min but the plan makes ${w.producedIpm.toFixed(1)}`;
     case "fluidSurplus":

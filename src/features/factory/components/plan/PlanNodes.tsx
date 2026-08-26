@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Handle, Position } from "@xyflow/react";
 import {
   CircleAlert,
@@ -75,12 +76,12 @@ export interface RecipeStepNodeProps {
   recipeOptions: FilterOption[];
   /** The target's current export slice (null/undefined = none). */
   exportIpm: number | null;
-  /** The graph pane's current zoom, 1 at 100%. Node cards live inside
-   * the pane's own CSS transform, so a small control shrinks in
-   * lockstep with the canvas — only "import instead" needs to counter
-   * it, since it's the one small enough to fall under WCAG 2.5.8's
-   * 24×24 CSS px minimum at a typical fit-view zoom. */
-  zoom: number;
+  /** The invisible, zoom-compensated hit area for "import instead" —
+   * rendered by the canvas, not computed here. Only the canvas
+   * subscribes to the pane's live zoom (xyflow's `useViewport`), which
+   * fires on every pan/zoom frame; keeping that subscription out of
+   * this card is what stops every card re-rendering on every frame. */
+  hitOverlay?: ReactNode;
   /** True when this node's *active* recipe is a tier-reachable alt the
    * playthrough hasn't scanned yet — the same fact the recipe picker
    * already flags per option, read for the recipe actually in use. */
@@ -122,7 +123,7 @@ export function RecipeStepNodeCard({
   node,
   recipeOptions,
   exportIpm,
-  zoom,
+  hitOverlay,
   uncollected,
   existingProducer,
   unclaimedRawNames,
@@ -142,19 +143,6 @@ export function RecipeStepNodeCard({
   // What taking the offer actually costs, decided in one place so the
   // label and the click can't tell different stories.
   const offerPlan = topSource ? planImportFromProducer(topSource, node.outputIpm) : null;
-  // "import instead" is a link's worth of text, and at fit-view zoom
-  // that measured 46×9 CSS px — well under WCAG 2.5.8's 24×24 minimum,
-  // with a miss reading as silence (nothing moves either way). A
-  // counter-scale on the button itself would fix the hit box but
-  // paint the enlarged text straight over its neighbours — transform
-  // is a paint-time operation, so the layout underneath stays sized
-  // to the original box regardless. This instead sizes an invisible,
-  // absolutely-positioned overlay to `24px / zoom`: out of flow, so
-  // it costs no layout and can't overlap anything, and pre-scaled so
-  // the ambient canvas transform lands it at exactly 24 CSS px on
-  // screen at any zoom, without assuming anything about the button's
-  // own natural size.
-  const hitAreaPx = zoom > 0 ? 24 / zoom : 24;
   return (
     <div
       className={`rounded-md border bg-bg-raised p-3 text-xs shadow-sm ${
@@ -216,7 +204,13 @@ export function RecipeStepNodeCard({
           copy, rather than waiting for Sources to be asked — the
           default outcome without this is rebuilding, every time. */}
       {!node.isTarget && topSource && offerPlan && (
-        <div className="mt-2 rounded border border-accent/40 bg-accent/10">
+        // overflow-hidden bounds the invisible hit area below to this
+        // block's own box. At low zoom that area grows well past the
+        // button's own footprint (see `hitOverlay`'s own comment), and
+        // without a clip it can reach past this block into the
+        // "Switch to base recipe" callout beneath it, silently
+        // hijacking a click meant for that button instead.
+        <div className="mt-2 overflow-hidden rounded border border-accent/40 bg-accent/10">
           <div className="flex items-start gap-1.5 px-2 py-1.5 text-fg-muted">
             {importPending ? (
               <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-accent" />
@@ -233,15 +227,7 @@ export function RecipeStepNodeCard({
                 className="relative inline-block font-medium text-accent hover:underline disabled:opacity-50"
               >
                 import instead
-                {/* Out-of-flow hit area, not a visible mark — sized so
-                    the ambient canvas transform always lands it at
-                    24 CSS px, centred over the button regardless of
-                    the button's own (much smaller, at low zoom) box. */}
-                <span
-                  aria-hidden="true"
-                  className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
-                  style={{ width: hitAreaPx, height: hitAreaPx }}
-                />
+                {hitOverlay}
               </button>
             </span>
           </div>

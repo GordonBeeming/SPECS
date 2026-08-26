@@ -275,15 +275,29 @@ struct MonitorRect {
     height: f64,
 }
 
+/// Divides one monitor's physical bounds down to logical pixels. Pulled
+/// out of `From<&tauri::Monitor>` below so the division itself is
+/// testable at more than one scale factor — `tauri::Monitor` has no
+/// public constructor, so a test can't build one to exercise the
+/// `From` impl directly.
+fn physical_to_logical_rect(x: f64, y: f64, width: f64, height: f64, scale: f64) -> MonitorRect {
+    MonitorRect {
+        x: x / scale,
+        y: y / scale,
+        width: width / scale,
+        height: height / scale,
+    }
+}
+
 impl From<&tauri::Monitor> for MonitorRect {
     fn from(monitor: &tauri::Monitor) -> Self {
-        let scale = monitor.scale_factor();
-        Self {
-            x: monitor.position().x as f64 / scale,
-            y: monitor.position().y as f64 / scale,
-            width: monitor.size().width as f64 / scale,
-            height: monitor.size().height as f64 / scale,
-        }
+        physical_to_logical_rect(
+            monitor.position().x as f64,
+            monitor.position().y as f64,
+            monitor.size().width as f64,
+            monitor.size().height as f64,
+            monitor.scale_factor(),
+        )
     }
 }
 
@@ -344,10 +358,13 @@ fn restore_main_window_geometry(app: &tauri::AppHandle) {
         return;
     };
 
-    let monitors: Vec<MonitorRect> = window
-        .available_monitors()
-        .map(|monitors| monitors.iter().map(MonitorRect::from).collect())
-        .unwrap_or_default();
+    let monitors: Vec<MonitorRect> = match window.available_monitors() {
+        Ok(monitors) => monitors.iter().map(MonitorRect::from).collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "enumerating available monitors");
+            Vec::new()
+        }
+    };
     let (x, y) = clamp_to_available_monitor(
         geometry.x,
         geometry.y,
@@ -495,6 +512,20 @@ mod tests {
 
     fn monitor(x: f64, y: f64, width: f64, height: f64) -> MonitorRect {
         MonitorRect { x, y, width, height }
+    }
+
+    #[test]
+    fn converts_physical_to_logical_at_a_1x_scale_factor() {
+        // Unscaled (a non-Retina display): logical pixels equal physical.
+        let rect = physical_to_logical_rect(100.0, 50.0, 1920.0, 1080.0, 1.0);
+        assert_eq!(rect, MonitorRect { x: 100.0, y: 50.0, width: 1920.0, height: 1080.0 });
+    }
+
+    #[test]
+    fn converts_physical_to_logical_at_a_2x_scale_factor() {
+        // Retina: every physical pixel value halves.
+        let rect = physical_to_logical_rect(3856.0, 152.0, 3840.0, 2160.0, 2.0);
+        assert_eq!(rect, MonitorRect { x: 1928.0, y: 76.0, width: 1920.0, height: 1080.0 });
     }
 
     #[test]

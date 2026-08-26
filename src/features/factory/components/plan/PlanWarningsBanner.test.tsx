@@ -92,6 +92,76 @@ describe("<PlanWarningsBanner />", () => {
     await user.click(buttons[0]);
     expect(onRaiseRate).toHaveBeenCalledWith("Desc_SteelBeam_C", 30);
   });
+
+  it("names which figure is promised and which is produced, not just that they differ", () => {
+    // hyg: swapping exportIpm and producedIpm in the sentence still
+    // reads as "30/min vs 10/min" to a test that only checks both
+    // numbers appear — this pins which word each one sits next to.
+    render(
+      <PlanWarningsBanner
+        onRaiseRate={vi.fn()}
+        warnings={[
+          {
+            kind: "exportOverTarget",
+            itemId: "Desc_SteelBeam_C",
+            itemName: "Steel Beam",
+            exportIpm: 30,
+            producedIpm: 10,
+          },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Steel Beam — export promises 30/min, the plan only makes 10/min (raise the rate to match)",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("names the cap and the need on a local-cap breach, not just that one differs", () => {
+    render(
+      <PlanWarningsBanner
+        onRaiseRate={vi.fn()}
+        warnings={[
+          {
+            kind: "localCapExceeded",
+            itemId: "Desc_Screw_C",
+            itemName: "Screw",
+            capIpm: 60,
+            neededIpm: 90,
+          },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByText("Screw — capped at 60/min here, and this plan needs 90/min"),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps action buttons outside the live region, so a warning changing elsewhere doesn't re-announce every button", () => {
+    // a11y-005: the region used to wrap the whole list, so any warning
+    // mutating anywhere re-announced every row's button label along
+    // with it. The live text still has to carry the warning, though —
+    // that's the positive control in the same test.
+    render(
+      <PlanWarningsBanner
+        onRaiseRate={vi.fn()}
+        warnings={[
+          {
+            kind: "rawShort",
+            itemId: "Desc_OreIron_C",
+            itemName: "Iron Ore",
+            demandIpm: 120,
+            claimedIpm: 60,
+          },
+        ]}
+      />,
+    );
+    const button = screen.getByRole("button", { name: /claim more nodes/i });
+    expect(button.closest('[role="status"]')).toBeNull();
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent(/Iron Ore/);
+  });
 });
 
 describe("<UncollectedAltsBanner />", () => {

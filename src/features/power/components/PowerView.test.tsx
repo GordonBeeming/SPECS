@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -31,7 +31,10 @@ beforeEach(() => {
   ]);
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 describe("<PowerView />", () => {
   it("nudges the user to open a playthrough when none is active", async () => {
@@ -1040,8 +1043,19 @@ describe("<PowerView />", () => {
     renderWithProviders(<PowerView />);
     await screen.findByText("8");
 
-    fireEvent.click(screen.getByRole("button", { name: "Remove generator" }));
-    fireEvent.click(screen.getByRole("button", { name: /click to confirm remove generator/i }));
+    // Both clicks go through `userEvent`, which dispatches a real
+    // pointerdown ahead of the click — `fireEvent.click` never fires
+    // one, so the outside-click listener the confirming click has to
+    // run past never runs in a test built from it. Landing the
+    // confirming click on the icon (a descendant of the button, not
+    // the button itself) is what makes the test sensitive to that
+    // listener requiring `contains()` rather than exact identity.
+    const user = userEvent.setup();
+    const deleteButton = screen.getByRole("button", { name: "Remove generator" });
+    await user.click(deleteButton);
+    const icon = deleteButton.querySelector("svg");
+    if (!icon) throw new Error("expected the armed button to render its icon");
+    await user.click(icon);
 
     await waitFor(() => {
       expect(remove).toHaveBeenCalledWith("g1");
@@ -1052,8 +1066,8 @@ describe("<PowerView />", () => {
 
   it("keeps the delete armed well past 3 seconds instead of auto-disarming", async () => {
     // The positive control for dropping this table's own duplicate of
-    // the 3-second auto-disarm timer #147 already removed from
-    // `ConfirmDeleteButton` itself.
+    // the auto-disarm timer already removed from `ConfirmDeleteButton`
+    // itself.
     vi.spyOn(playthroughApi, "current").mockResolvedValue({
       id: "p",
       displayName: "Run",
@@ -1099,14 +1113,24 @@ describe("<PowerView />", () => {
     const remove = vi.spyOn(powerApi, "remove").mockResolvedValue(undefined);
 
     renderWithProviders(<PowerView />);
+    const deleteButton = await screen.findByRole("button", { name: "Remove generator" });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Remove generator" }));
+    // Fake timers from here on, so a reintroduced auto-disarm schedules
+    // against the faked clock instead of a real one — advancing it
+    // afterwards is instant and deterministic, unlike the real 3.2s
+    // sleep this replaces. Enabled only after the async data load above,
+    // which still needs real timers to resolve.
+    vi.useFakeTimers();
+    act(() => {
+      fireEvent.click(deleteButton);
+    });
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    vi.useRealTimers();
 
-    await new Promise((resolve) => setTimeout(resolve, 3200));
-
-    expect(
-      screen.getByRole("button", { name: /click to confirm remove generator/i }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove generator" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Click again to confirm");
     expect(remove).not.toHaveBeenCalled();
-  }, 10000);
+  });
 });

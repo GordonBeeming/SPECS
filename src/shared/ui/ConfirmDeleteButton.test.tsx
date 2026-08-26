@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 import { ConfirmDeleteButton } from "./ConfirmDeleteButton";
 
@@ -13,43 +14,63 @@ function renderButton(onConfirm = vi.fn()) {
   return { onConfirm };
 }
 
-describe("<ConfirmDeleteButton />", () => {
-  it("arms on the first click, without confirming", () => {
-    const { onConfirm } = renderButton();
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+afterEach(() => {
+  vi.useRealTimers();
+});
 
-    expect(screen.getByRole("button", { name: /click to confirm delete/i })).toBeInTheDocument();
+describe("<ConfirmDeleteButton />", () => {
+  it("arms on the first click, without confirming", async () => {
+    const user = userEvent.setup();
+    const { onConfirm } = renderButton();
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+
+    expect(screen.getByRole("status")).toHaveTextContent("Click again to confirm");
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
-  it("fires onConfirm exactly once on the second click", () => {
+  it("fires onConfirm exactly once on the second click, even when the pointer lands on the button's own icon", async () => {
+    // Both clicks go through `userEvent`, which dispatches a real
+    // pointerdown ahead of the click — `fireEvent.click` never fires
+    // one, so the outside-click listener the confirming click has to
+    // run past never runs in a test built from it. Landing the
+    // confirming click on the icon (a descendant of `buttonRef.current`,
+    // not the node itself) is what proves `contains()` is doing real
+    // work: a mutation to `buttonRef.current !== target` reads this
+    // pointerdown as "outside" and disarms the button instead of
+    // confirming.
+    const user = userEvent.setup();
     const { onConfirm } = renderButton();
     const button = screen.getByRole("button", { name: "Delete" });
-    fireEvent.click(button);
-    fireEvent.click(screen.getByRole("button", { name: /click to confirm delete/i }));
+    await user.click(button);
+
+    const icon = button.querySelector("svg");
+    if (!icon) throw new Error("expected the armed button to render its icon");
+    await user.click(icon);
 
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
-  it("stays armed well past 3 seconds — the positive control for the timer removal below", async () => {
-    // Confirms arming is not on a clock. Real timers, a real wait past
-    // the old 3000ms auto-disarm, and the button must still be armed
-    // with `onConfirm` still uncalled.
+  it("stays armed well past 3 seconds — the positive control for the timer removal below", () => {
+    vi.useFakeTimers();
     const { onConfirm } = renderButton();
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 
-    await new Promise((resolve) => setTimeout(resolve, 3200));
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
 
-    expect(screen.getByRole("button", { name: /click to confirm delete/i })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Click again to confirm");
     expect(onConfirm).not.toHaveBeenCalled();
-  }, 10000);
+  });
 
   it("disarms on Escape without confirming", () => {
     const { onConfirm } = renderButton();
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Click again to confirm");
+
     fireEvent.keyDown(window, { key: "Escape" });
 
-    expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("");
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
@@ -57,33 +78,66 @@ describe("<ConfirmDeleteButton />", () => {
     const { onConfirm } = renderButton();
     const button = screen.getByRole("button", { name: "Delete" });
     fireEvent.click(button);
-    fireEvent.blur(screen.getByRole("button", { name: /click to confirm delete/i }));
+    expect(screen.getByRole("status")).toHaveTextContent("Click again to confirm");
 
-    expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
+    fireEvent.blur(button);
+
+    expect(screen.getByRole("status")).toHaveTextContent("");
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
-  it("disarms on a click elsewhere without confirming", () => {
-    // `fireEvent.click` fires only a `click` event, not the pointerdown
-    // that precedes it in a real browser — and the outside-click
-    // detection this test exercises listens for `pointerdown`, the same
-    // as `PlaythroughSwitcher`'s. `fireEvent.pointerDown` is what a real
-    // click would have dispatched first.
+  it("disarms on a pointerdown elsewhere without confirming", () => {
+    // `fireEvent.pointerDown` is what a real click on "Elsewhere" would
+    // have dispatched first — the outside-click detection this test
+    // exercises listens for `pointerdown`, the same as
+    // `PlaythroughSwitcher`'s.
     const { onConfirm } = renderButton();
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Click again to confirm");
+
     fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
 
-    expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("");
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
-  it("announces the armed state for screen readers and shows it visibly", () => {
-    renderButton();
-    expect(screen.queryByText("Click again to confirm")).not.toBeInTheDocument();
-
+  it("disarms on window blur, without waiting for a pointer or key event", () => {
+    // Alt-tab or a space switch: focus never leaves the button and no
+    // pointerdown fires anywhere on the page, so only a window-level
+    // listener catches this. With the auto-disarm timer gone, this is
+    // what keeps an armed delete from outliving the person who armed it.
+    const { onConfirm } = renderButton();
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Click again to confirm");
 
-    const status = screen.getByRole("status");
-    expect(status).toHaveTextContent("Click again to confirm");
+    fireEvent(window, new Event("blur"));
+
+    expect(screen.getByRole("status")).toHaveTextContent("");
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("disarms when the document goes hidden", () => {
+    const { onConfirm } = renderButton();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Click again to confirm");
+
+    fireEvent(document, new Event("visibilitychange"));
+
+    expect(screen.getByRole("status")).toHaveTextContent("");
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("holds a static accessible name across idle and armed states", () => {
+    renderButton();
+    const button = screen.getByRole("button", { name: "Delete" });
+    expect(button).toHaveAttribute("aria-label", "Delete");
+
+    fireEvent.click(button);
+
+    // The live region is the one channel that announces arming; the
+    // button's own name must not change alongside it, or the two
+    // overlap in different wording for one fact.
+    expect(button).toHaveAttribute("aria-label", "Delete");
+    expect(screen.getByRole("status")).toHaveTextContent("Click again to confirm");
   });
 });

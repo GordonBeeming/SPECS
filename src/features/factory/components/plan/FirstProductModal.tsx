@@ -30,9 +30,9 @@ export interface FirstProductModalProps {
  * The getting-started moment: an empty plan (first run OR every
  * product cleared) gets a centered modal instead of a top-left picker
  * the eye never finds. One product + one rate and the graph takes it
- * from there. Built on the shared `Dialog` primitive, so Escape,
- * backdrop click and real modality come for free — the reported bug
- * was this modal predating that primitive and hand-rolling none of it.
+ * from there. Built on the shared `Dialog` primitive, so it shares
+ * Escape, backdrop click and real modality with every other modal in
+ * the app rather than hand-rolling its own.
  */
 export function FirstProductModal({
   factoryName,

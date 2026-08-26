@@ -55,10 +55,17 @@ After the batch landed, Validate reads <strong>"Nothing to fix at T0"</strong>
 <p>Tiers 3–4 brought coal power online — 12 generators, 900.0 MW, on a
 540 m³/min water feed split across two Mk.1 pipe headers to stay under the
 300 m³/min cap — and closed the loop on steel, motors and Phase 2. It
-reached its checkpoint clean (0 errors, 0 warnings, 5 notes), but couldn't
-retire the 11 biomass burners coal power made redundant: <code>ConfirmDeleteButton</code>
-never arms on either of its two call sites in the Power panel (#147), so three
-"burns Wood" notes on Validate are permanent until that ships a fix.</p>
+reached its checkpoint clean (0 errors, 0 warnings, 5 notes at the time), and
+recorded that it couldn't retire the 11 biomass burners coal power made
+redundant.</p>
+
+<p><strong>That last part was wrong, and the fix batch corrected it.</strong>
+<code>ConfirmDeleteButton</code> arms and always did — it auto-disarmed after
+three seconds, which was faster than the round trip used to observe it. All 11
+burners have since been retired through the UI. On the fixed build Validate
+reads <strong>0 errors, 0 warnings, 2 notes</strong>, the two remaining being
+belt-count notes that <code>constraints.md</code> treats as normal play, and
+the grid runs on coal alone at 900.0 MW against 683.3 MW.</p>
 
 <h2>Tier index</h2>
 <table>
@@ -77,9 +84,9 @@ never arms on either of its two call sites in the Power panel (#147), so three
   </tr>
   <tr>
     <td>Tier 3–4</td>
-    <td>Complete</td>
-    <td>0 errors, 0 warnings, 5 notes — 1230.0 MW gen / 683.3 MW draw (+546.7 MW)</td>
-    <td>#147–#160</td>
+    <td>Complete — findings fixed</td>
+    <td>0 errors, 0 warnings, 2 notes — 900.0 MW gen / 683.3 MW draw (+216.7 MW), coal alone</td>
+    <td>#147–#160 fixed</td>
   </tr>
   <tr><td>Tier 5–6</td><td class="muted">Not started</td><td class="muted">—</td><td class="muted">—</td></tr>
   <tr><td>Tier 7–8</td><td class="muted">Not started</td><td class="muted">—</td><td class="muted">—</td></tr>
@@ -153,7 +160,7 @@ never arms on either of its two call sites in the Power panel (#147), so three
 <p class="muted">Tiers 3–4 filed #147–#160, in severity order:</p>
 <table>
   <tr><th>#</th><th>Severity</th><th>Title</th></tr>
-  <tr><td><a href="https://github.com/GordonBeeming/SPECS/issues/147">147</a></td><td class="sev-blocking-flow">blocking-flow</td><td>ConfirmDeleteButton never arms, so nothing that uses it can be deleted</td></tr>
+  <tr><td><a href="https://github.com/GordonBeeming/SPECS/issues/147">147</a></td><td class="sev-blocking-flow">blocking-flow</td><td>ConfirmDeleteButton auto-disarms after 3s and never announces the armed state</td></tr>
   <tr><td><a href="https://github.com/GordonBeeming/SPECS/issues/148">148</a></td><td class="sev-blocking-flow">blocking-flow</td><td>"import instead" adds supply on top of local production, then counts the sink as demand</td></tr>
   <tr><td><a href="https://github.com/GordonBeeming/SPECS/issues/149">149</a></td><td class="sev-blocking-flow">blocking-flow</td><td>Export rate and local-build fields accept a number and change nothing</td></tr>
   <tr><td><a href="https://github.com/GordonBeeming/SPECS/issues/150">150</a></td><td class="sev-blocking-flow">blocking-flow</td><td>Raising a source cap creates an underfed link; "Raise target" is only offered on the Add-source path</td></tr>
@@ -168,9 +175,12 @@ never arms on either of its two call sites in the Power panel (#147), so three
   <tr><td><a href="https://github.com/GordonBeeming/SPECS/issues/159">159</a></td><td>polish</td><td>Small number and label nits on the map card and power panel</td></tr>
   <tr><td><a href="https://github.com/GordonBeeming/SPECS/issues/160">160</a></td><td>polish</td><td>The playthrough switcher menu ignores Escape and never takes focus</td></tr>
 </table>
-<p class="muted">No showstoppers — the group reached its checkpoint. #147 is
-the headline: it's the direct cause of the three permanent "burns Wood"
-notes on Validate.</p>
+<p class="muted">No showstoppers — the group reached its checkpoint, and all 14
+were fixed in one batch. Three of the fourteen premises did not survive being
+checked: #147's delete was never broken (it auto-disarmed in three seconds,
+faster than the round trip measuring it), #160's outside-click dismissal
+already worked, and #159's power-panel inputs already carried accessible names
+from a wrapping label. Each correction is recorded on its own issue.</p>
 
 <h2>Grid statement</h2>
 <table>
@@ -200,7 +210,8 @@ record.</p>
   <li><a href="screenshots/2026-08-12-full-sweep-t3-4-validate-clean.png">Tiers 3–4 checkpoint — Validate clean</a></li>
   <li><a href="screenshots/2026-08-12-full-sweep-t3-4-steel-mill-plan.png">Steel Mill plan</a></li>
   <li><a href="screenshots/2026-08-12-full-sweep-t3-4-power-view-grid.png">Power view — the coal + biomass grid</a></li>
-  <li><a href="screenshots/2026-08-12-full-sweep-t3-4-remove-generator-never-arms.png">Remove-generator bug — the confirm never arms</a></li>
+  <li><a href="screenshots/2026-08-12-full-sweep-t3-4-remove-generator-never-arms.png">Remove-generator — the confirm sampled after its 3s auto-disarm</a></li>
+  <li><a href="screenshots/2026-08-12-full-sweep-t3-4-validate-clean-after-fixes.png">Tiers 3–4 on the fixed build — Validate clean, 2 notes, burners retired</a></li>
   <li><a href="screenshots/2026-08-12-full-sweep-t3-4-import-instead-stacks-and-sinks-rotor.png">"Import instead" stacks and sinks Rotor</a></li>
   <li><a href="screenshots/2026-08-12-full-sweep-t3-4-rotor-short-and-sinking-at-once.png">Rotor short and sinking at once</a></li>
   <li><a href="screenshots/2026-08-12-full-sweep-t3-4-power-factory-product-modal-trap.png">Power-only factory's product modal trap</a></li>

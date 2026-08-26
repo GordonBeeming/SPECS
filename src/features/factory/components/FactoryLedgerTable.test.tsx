@@ -69,6 +69,35 @@ describe("<FactoryLedgerTable />", () => {
     expect(screen.getByText("+20.0 /min")).toBeInTheDocument();
   });
 
+  it("mutes a deficit an incoming link fully covers, keeping danger for one that isn't", () => {
+    // A row can net negative from its own machines alone and still be
+    // fully covered once an incoming logistics link is counted in —
+    // that branch stayed reachable after the zero-net drop above
+    // filtered out the fixture this assertion used to read.
+    const ledger = ledgerWith([
+      {
+        itemId: "Desc_IronPlate_C",
+        itemName: "Iron Plate",
+        isFluid: false,
+        producedPerMinute: 0,
+        consumedPerMinute: 60,
+        netPerMinute: -60,
+        fromLinksPerMinute: 60,
+      },
+      {
+        itemId: "Desc_Screw_C",
+        itemName: "Screw",
+        isFluid: false,
+        producedPerMinute: 0,
+        consumedPerMinute: 40,
+        netPerMinute: -40,
+      },
+    ]);
+    render(<FactoryLedgerTable ledger={ledger} itemNames={new Map()} />);
+    expect(screen.getByText("-60.0 /min").className).toMatch(/text-fg-muted/);
+    expect(screen.getByText("-40.0 /min").className).toMatch(/text-danger/);
+  });
+
   it("says the factory balances exactly rather than 'no flows yet' when every flow nets to zero", () => {
     const ledger = ledgerWith([
       {

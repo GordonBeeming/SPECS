@@ -160,6 +160,43 @@ describe("<ValidationPanel />", () => {
     expect(screen.getByText("1 note")).toBeInTheDocument();
   });
 
+  it("names the cap and the demand on a local build rate the plan outgrew", async () => {
+    // A local cap breach has no source to add, so it must never borrow
+    // `importShort`'s sentence: the lever is the number the player
+    // typed. The two figures also have to land the right way round —
+    // swapped, the row reads as a plan needing less than the cap
+    // allows, which is not a warning at all.
+    const report: ValidationReport = {
+      ...cleanReport,
+      findings: [
+        {
+          severity: "warning",
+          category: "flow",
+          kind: "planIssue",
+          factoryId: "f1",
+          factoryName: "Wire Works",
+          warning: {
+            kind: "localCapExceeded",
+            itemId: "Desc_Wire_C",
+            itemName: "Wire",
+            capIpm: 20,
+            neededIpm: 120,
+          },
+        },
+      ],
+    };
+    vi.spyOn(validationApi, "validate").mockResolvedValue(report);
+    renderWithProviders(<ValidationPanel onClose={() => {}} />);
+
+    expect(
+      await screen.findByText(
+        "Wire Works: Wire — capped at 20/min here, and this plan needs 120/min",
+      ),
+    ).toBeInTheDocument();
+    // Never the other variant's advice: there is no source to add.
+    expect(screen.queryByText(/import short|add a source/i)).not.toBeInTheDocument();
+  });
+
   it("groups findings by category with severity counts and the alt shopping list", async () => {
     vi.spyOn(validationApi, "validate").mockResolvedValue(messyReport);
     renderWithProviders(<ValidationPanel onClose={() => {}} />);

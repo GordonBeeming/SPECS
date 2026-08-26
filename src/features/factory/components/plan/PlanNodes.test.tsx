@@ -64,9 +64,6 @@ const shutSource: ExistingProducerSource = { ...openSource, remainingIpm: 0 };
 const recipeCardProps = {
   recipeOptions: [],
   exportIpm: null as number | null,
-  // 1 = the neutral case: no counter-scale, matching how every other
-  // test in this file that isn't specifically about zoom already renders.
-  zoom: 1,
   uncollected: false,
   // Empty = the neutral case: no unclaimed-raw-resource notice,
   // matching how every other test in this file already renders.
@@ -278,56 +275,54 @@ describe("RecipeStepNodeCard", () => {
     expect(screen.getByText("import instead")).toBeDisabled();
   });
 
-  // jsdom never lays out real pixels — `getBoundingClientRect` returns
-  // all zeros regardless of CSS, so no test here can measure an actual
-  // rendered rect. What it can check, and what these do, is the
-  // formula that determines that rect once a real browser applies the
-  // canvas's own `scale(zoom)` on top: the overlay's own width/height
-  // (read from its inline style, which jsdom does track) times `zoom`
-  // must clear 24 CSS px, at every zoom, not just the reported one.
-  it("sizes the import-instead hit area to reach 24 CSS px after the canvas transform, at any zoom", () => {
-    // 46×9 CSS px at fit-view zoom is well under WCAG 2.5.8's 24×24
-    // minimum, and the button's own text box stays well under 24px
-    // tall even at 100% zoom — restoring the zoom-1 size on its own
-    // isn't enough, hence sizing a dedicated hit area instead.
-    for (const zoom of [0.2, 0.375, 1, 2]) {
-      const { unmount } = render(
-        <RecipeStepNodeCard
-          node={{ ...recipeNode, isTarget: false, targetIpm: null }}
-          {...recipeCardProps}
-          zoom={zoom}
-          existingProducer={{
-            nodeKey: "recipe:Desc_Cable_C",
-            itemId: "Desc_Cable_C",
-            itemName: "Cable",
-            localIpm: 60,
-            sources: [openSource],
-          }}
-        />,
-      );
-      const overlay = screen
-        .getByText("import instead")
-        .querySelector('span[aria-hidden="true"]') as HTMLElement;
-      const widthPx = Number.parseFloat(overlay.style.width);
-      const heightPx = Number.parseFloat(overlay.style.height);
-      expect(widthPx * zoom).toBeGreaterThanOrEqual(24 - 1e-6);
-      expect(heightPx * zoom).toBeGreaterThanOrEqual(24 - 1e-6);
-      unmount();
-    }
+  // The zoom-driven sizing formula moved to `ImportInsteadHitOverlay`
+  // in PlanGraphCanvas.tsx (perf-001 — only the canvas subscribes to
+  // the live pan/zoom now), and is covered there. What belongs to this
+  // card is the clip that keeps that overlay off its neighbours.
+  it("clips the hit area to the offer block, so it can never reach the sibling switch-recipe control", () => {
+    // a11y-001, measured in the running app: at fit-view zoom the
+    // overlay grows past the offer block and into the "Switch to base
+    // recipe" callout beneath it, silently hijacking that click. jsdom
+    // never lays out real pixels, so this can't re-measure the gap —
+    // it proves the structural guarantee instead: the overlay's own
+    // clip container (`overflow-hidden` on the offer block) never
+    // contains the sibling control, which holds at every zoom by
+    // construction rather than by a pixel budget tuned to one.
+    render(
+      <RecipeStepNodeCard
+        node={{ ...recipeNode, isTarget: false, targetIpm: null, isAlt: true }}
+        {...recipeCardProps}
+        unclaimedRawNames={["Raw Quartz"]}
+        standardRecipeId="Recipe_Concrete_C"
+        hitOverlay={<span aria-hidden="true" style={{ width: 120, height: 120 }} />}
+        existingProducer={{
+          nodeKey: "recipe:Desc_Cable_C",
+          itemId: "Desc_Cable_C",
+          itemName: "Cable",
+          localIpm: 60,
+          sources: [openSource],
+        }}
+      />,
+    );
+    const overlay = screen
+      .getByText("import instead")
+      .querySelector('span[aria-hidden="true"]') as HTMLElement;
+    const switchButton = screen.getByRole("button", { name: "Switch to base recipe" });
+    const clipAncestor = overlay.closest(".overflow-hidden");
+    expect(clipAncestor).not.toBeNull();
+    expect(clipAncestor?.contains(switchButton)).toBe(false);
   });
 
-  it("keeps the hit area out of flow, so it can never push or paint over neighbouring text", () => {
-    // A counter-scale on the button itself was the earlier approach,
-    // and it painted the enlarged text straight over its neighbours at
-    // low zoom — `transform` doesn't change the layout box underneath
-    // it. Positioning the hit area absolutely is what removes it from
-    // flow entirely, so the button's own box (and everything around
-    // it) is untouched regardless of how large the hit area gets.
+  it("renders the hit overlay inside the button without adding any sizing of the button's own", () => {
+    // The button never computes or carries a size itself — everything
+    // that grows with zoom lives on the supplied overlay, which is
+    // positioned absolutely (out of flow) so it can't push or paint
+    // over the button's own neighbours regardless of how large it gets.
     render(
       <RecipeStepNodeCard
         node={{ ...recipeNode, isTarget: false, targetIpm: null }}
         {...recipeCardProps}
-        zoom={0.2}
+        hitOverlay={<span aria-hidden="true" className="absolute" style={{ width: 120, height: 120 }} />}
         existingProducer={{
           nodeKey: "recipe:Desc_Cable_C",
           itemId: "Desc_Cable_C",
@@ -338,11 +333,14 @@ describe("RecipeStepNodeCard", () => {
       />,
     );
     const button = screen.getByText("import instead");
-    // The button's own box carries no transform or explicit size —
-    // only the overlay grows.
-    expect(button).not.toHaveAttribute("style");
     const overlay = button.querySelector('span[aria-hidden="true"]') as HTMLElement;
+    // Positive control: the overlay is what carries the oversized,
+    // out-of-flow box.
+    expect(overlay.style.width).toBe("120px");
     expect(overlay.className.split(" ")).toContain("absolute");
+    // The button itself carries none of it.
+    expect(button.style.width).toBe("");
+    expect(button.style.transform).toBe("");
   });
 
   it("doesn't offer an existing-producer import for a target — the target is the product", () => {

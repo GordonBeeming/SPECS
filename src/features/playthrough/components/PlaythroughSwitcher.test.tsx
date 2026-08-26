@@ -128,4 +128,40 @@ describe("<PlaythroughSwitcher />", () => {
     expect(screen.queryByRole("dialog", { name: "Playthroughs" })).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
   });
+
+  it("closes on an outside click and returns focus to the trigger", async () => {
+    // The Escape test above covers only one of the three ways the panel
+    // closes; an outside click unmounts it through a different code path
+    // (the pointerdown listener, not the keydown one) and needs its own
+    // proof that the same cleanup still runs.
+    renderWithProviders(<PlaythroughSwitcher />);
+    const trigger = await screen.findByRole("button", { name: /iron run/i });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Playthroughs" })).toBeInTheDocument();
+
+    fireEvent.pointerDown(document.body);
+
+    expect(screen.queryByRole("dialog", { name: "Playthroughs" })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it("closes on picking a row and returns focus to the trigger", async () => {
+    renderWithProviders(<PlaythroughSwitcher />);
+    const trigger = await screen.findByRole("button", { name: /iron run/i });
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("button", { name: "Speedrun" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Playthroughs" })).not.toBeInTheDocument();
+    });
+    expect(trigger).toHaveFocus();
+  });
+
+  it("advertises the popup as a dialog, not a menu", async () => {
+    // `aria-haspopup="true"` is spec-equivalent to "menu", and this
+    // popover is deliberately not one — see the panel's own comment.
+    renderWithProviders(<PlaythroughSwitcher />);
+    const trigger = await screen.findByRole("button", { name: /iron run/i });
+    expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
+  });
 });

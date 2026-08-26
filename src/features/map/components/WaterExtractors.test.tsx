@@ -68,9 +68,13 @@ describe("<WaterExtractorPin /> — click opens the card, matching a node marker
   });
 
   it("opens the editor on a plain click of a locked pin too, instead of unlocking it", () => {
-    // A locked pin's mousedown also arms the map's bind-to-factory drag
-    // (onStartBindDrag) — the positive control here is that a real drag
-    // still reaches that gesture and doesn't also open the card.
+    // A locked pin's mousedown fires onStartBindDrag unconditionally,
+    // before it knows whether the mouseup will land under or past the
+    // click threshold — this mousedown/mouseup pair is 0px apart, so it
+    // is a click, not a drag. It only proves the click path still opens
+    // the editor alongside that always-fired bind-drag start; the
+    // past-threshold test below is what proves a real drag still
+    // reaches onStartBindDrag without also opening the card.
     const onOpenEditor = vi.fn();
     const onStartBindDrag = vi.fn();
     renderPin({ group: { ...group, locked: true }, onOpenEditor, onStartBindDrag });
@@ -83,14 +87,30 @@ describe("<WaterExtractorPin /> — click opens the card, matching a node marker
     expect(onOpenEditor).toHaveBeenCalledTimes(1);
   });
 
-  it("does not open the editor when the mouseup lands past the click threshold", () => {
+  it("past the click threshold, a locked pin still starts the bind-drag and does not open the editor", () => {
     const onOpenEditor = vi.fn();
-    renderPin({ group: { ...group, locked: true }, onOpenEditor });
+    const onStartBindDrag = vi.fn();
+    renderPin({ group: { ...group, locked: true }, onOpenEditor, onStartBindDrag });
     const pin = screen.getByRole("button");
 
     fireEvent.mouseDown(pin, { clientX: 10, clientY: 10 });
     fireEvent.mouseUp(window, { clientX: 40, clientY: 10 }); // 30px, past CLICK_THRESHOLD_PX
 
+    expect(onStartBindDrag).toHaveBeenCalledTimes(1);
+    expect(onOpenEditor).not.toHaveBeenCalled();
+  });
+
+  it("dragging an unlocked pin past the click threshold moves it instead of opening the editor", () => {
+    const onOpenEditor = vi.fn();
+    const onDragEnd = vi.fn();
+    renderPin({ group: { ...group, locked: false }, onOpenEditor, onDragEnd, x: 100, y: 100 });
+    const pin = screen.getByRole("button");
+
+    fireEvent.mouseDown(pin, { clientX: 10, clientY: 10 });
+    fireEvent.mouseMove(window, { clientX: 50, clientY: 10 }); // 40px, past CLICK_THRESHOLD_PX
+    fireEvent.mouseUp(window, { clientX: 50, clientY: 10 });
+
+    expect(onDragEnd).toHaveBeenCalledWith({ x: 140, y: 100 });
     expect(onOpenEditor).not.toHaveBeenCalled();
   });
 });
@@ -170,6 +190,72 @@ describe("<WaterExtractorPopover /> — 'Feeds factory' default", () => {
       factories: [near, far],
       shortOfResource: new Set(["far"]),
     });
+    expect(screen.getByRole("combobox", { name: /feeds factory/i })).toHaveValue("Near Plant");
+  });
+});
+
+describe("<WaterExtractorPopover /> — recompute once shortfall ledgers land late", () => {
+  // Same 3-4-5 triangle and reasoning as the default block above.
+  const near: FactoryPickerCandidate = { id: "near", name: "Near Plant", worldX: 300, worldY: 400 };
+  const far: FactoryPickerCandidate = { id: "far", name: "Far Plant", worldX: 30000, worldY: 40000 };
+
+  it("goes from nothing picked to the factory that's short once the ledgers resolve", () => {
+    const { rerender } = renderPopover({
+      factories: [near, far],
+      shortOfResource: new Set(["far"]),
+      shortfallsPending: true,
+    });
+    // Pending on mount — defaultClaimFactoryId refuses to guess from
+    // distance, so the card opens with nothing picked.
+    expect(screen.getByRole("combobox", { name: /feeds factory/i })).toHaveValue("");
+
+    rerender(
+      <WaterExtractorPopover
+        group={group}
+        factories={[near, far]}
+        shortOfResource={new Set(["far"])}
+        shortfallsPending={false}
+        pumpIpm={120}
+        pending={false}
+        onSave={vi.fn()}
+        onToggleLock={vi.fn()}
+        onDelete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("combobox", { name: /feeds factory/i })).toHaveValue("Far Plant");
+  });
+
+  it("positive control: a factory the player already picked survives that same transition", async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderPopover({
+      factories: [near, far],
+      shortOfResource: new Set(["far"]),
+      shortfallsPending: true,
+    });
+
+    await user.click(screen.getByRole("combobox", { name: /feeds factory/i }));
+    await user.click(await screen.findByRole("option", { name: /Near Plant/ }));
+    expect(screen.getByRole("combobox", { name: /feeds factory/i })).toHaveValue("Near Plant");
+
+    rerender(
+      <WaterExtractorPopover
+        group={group}
+        factories={[near, far]}
+        shortOfResource={new Set(["far"])}
+        shortfallsPending={false}
+        pumpIpm={120}
+        pending={false}
+        onSave={vi.fn()}
+        onToggleLock={vi.fn()}
+        onDelete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // pickedByPlayer is checked before shortfallsPending in the effect's
+    // guard — the recompute above must not stomp a choice already made.
     expect(screen.getByRole("combobox", { name: /feeds factory/i })).toHaveValue("Near Plant");
   });
 });

@@ -104,6 +104,15 @@ export type PlanWarning =
   | { kind: "importUnsourced"; itemId: string; itemName: string; ipm: number }
   | { kind: "importShort"; itemId: string; itemName: string; gapIpm: number }
   | {
+      kind: "localCapExceeded";
+      itemId: string;
+      itemName: string;
+      /** The local build rate declared for this factory. */
+      capIpm: number;
+      /** What the line actually had to build to meet demand. */
+      neededIpm: number;
+    }
+  | {
       kind: "exportOverTarget";
       itemId: string;
       itemName: string;

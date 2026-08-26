@@ -40,7 +40,14 @@ export function scheduleSplashClear(splash: HTMLElement, fallbackMs = SPLASH_FAL
     window.setTimeout(() => splash.remove(), 300);
   };
   requestAnimationFrame(clear);
-  window.setTimeout(clear, fallbackMs);
+  window.setTimeout(() => {
+    if (cleared) return;
+    // The only witness to the composite-never-happened condition this
+    // fallback exists for — the rAF path stays silent since it's the
+    // expected one.
+    console.warn("Splash cleared by the fallback timeout; requestAnimationFrame never fired.");
+    clear();
+  }, fallbackMs);
 }
 
 // React owns the screen now — fade the index.html splash out and drop

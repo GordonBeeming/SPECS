@@ -6,7 +6,7 @@ interface ConfirmDeleteButtonProps {
   onConfirm: () => void;
   /** Short label shown on the armed state. Default: 'Confirm'. */
   confirmLabel?: string;
-  /** Idle-state aria/title text. */
+  /** The accessible name, held static across both states — see `aria-label` below. */
   label?: string;
   /** Disabled while a related mutation is in flight, etc. */
   disabled?: boolean;
@@ -59,6 +59,22 @@ export function ConfirmDeleteButton({
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, [armed]);
 
+  // Catches the case none of the above do: focus stays on the button
+  // itself (no blur, no outside pointerdown) while the person leaves
+  // the app entirely — alt-tab, switch space — and comes back to press
+  // Enter out of habit. With no timer to fall back on, arming needs to
+  // be scoped to "still here", not just "still focused on this button".
+  useEffect(() => {
+    if (!armed) return;
+    const disarm = () => setArmed(false);
+    window.addEventListener("blur", disarm);
+    document.addEventListener("visibilitychange", disarm);
+    return () => {
+      window.removeEventListener("blur", disarm);
+      document.removeEventListener("visibilitychange", disarm);
+    };
+  }, [armed]);
+
   const handleClick = () => {
     if (armed) {
       onConfirm();
@@ -76,7 +92,12 @@ export function ConfirmDeleteButton({
         onClick={handleClick}
         onBlur={() => setArmed(false)}
         disabled={disabled}
-        aria-label={armed ? `Click to confirm ${label.toLowerCase()}` : label}
+        // Static, not "Click to confirm …" once armed: the live region
+        // below is the one channel that announces arming, so a screen
+        // reader that re-announces a refocused element's name on every
+        // render doesn't also read a second, differently-worded version
+        // of the same fact.
+        aria-label={label}
         title={armed ? undefined : `${label} — click again to confirm`}
         className={
           armed

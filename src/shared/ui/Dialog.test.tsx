@@ -54,6 +54,17 @@ describe("<Dialog />", () => {
     expect(dialog).toHaveAccessibleName("Test dialog");
   });
 
+  it("scrims the backdrop with a token colour and a blur, not a raw colour", () => {
+    // The one prior regression this guards: a hard-coded `bg-black/40`
+    // with no blur, the only raw colour `src/shared/ui/` ever had.
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    const dialog = screen.getByRole("dialog");
+
+    expect(dialog.className).not.toMatch(/bg-black/);
+    expect(dialog.className).toMatch(/backdrop-blur/);
+  });
+
   it("closes on Escape", () => {
     render(<Harness />);
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
@@ -132,6 +143,22 @@ describe("<Dialog />", () => {
     await user.click(opener);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(opener).toHaveFocus();
+  });
+
+  it("wraps Tab from the last focusable back to the first, and Shift+Tab back the other way", () => {
+    render(<Harness withContentControl />);
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    // DOM order is Close (header) → Search (content) → Confirm (footer).
+    const closeButton = screen.getByRole("button", { name: "Close" });
+    const confirmButton = screen.getByRole("button", { name: "Confirm" });
+
+    confirmButton.focus();
+    fireEvent.keyDown(confirmButton, { key: "Tab" });
+    expect(closeButton).toHaveFocus();
+
+    fireEvent.keyDown(closeButton, { key: "Tab", shiftKey: true });
+    expect(confirmButton).toHaveFocus();
   });
 
   it("fires onClose exactly once from the close control", () => {

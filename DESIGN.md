@@ -113,10 +113,25 @@ through `aria-labelledby` and a top-right `X` (`aria-label="Close"`), Escape via
 a window listener, backdrop click, focus moved in on open and handed back to the
 opening control on close.
 
-`fixed`, not `absolute`, is load-bearing. A scrim positioned against a flex child
-covers only that child, so the header and app shell stay live behind a dialog
-that looks modal, and anything reachable from them can be operated while the
-dialog is still asking its question.
+**Modality is two separate mechanisms, and one of them is not the scrim.**
+
+`fixed`, not `absolute`, is what covers the viewport. A scrim positioned against
+a flex child covers only that child, so the header and app shell stay clickable
+behind a dialog that looks modal, and anything reachable from them can be
+operated while the dialog is still asking its question.
+
+That settles the pointer only. Tab order is unrelated to where the backdrop
+sits, and `aria-modal="true"` is a promise to assistive tech rather than a
+behaviour the browser enforces — so keyboard containment is its own mechanism.
+A dedicated `keydown` listener reads the focusables under the dialog fresh on
+every Tab press, so a footer that changes while the dialog is open stays
+correct, and wraps at the edges only: Tab past the last jumps to the first,
+Shift+Tab past the first jumps to the last. Everything between the edges tabs
+normally. Without it, a full-viewport scrim still lets a keyboard user tab onto
+controls they cannot see.
+
+The scrim is `bg-fg/30` with `backdrop-blur-sm`, a token rather than a raw
+colour, so it follows the light and dark palettes like everything else.
 
 **Initial focus** goes to `initialFocusRef` if given, then the first focusable
 element in `children`, then the first in `footer`, then the dialog surface.
@@ -669,6 +684,14 @@ the whole-playthrough sweep on mount. Presentation rules:
   `CircleAlert`, `TriangleAlert`, `Info`. The tier chip stays bare on
   purpose: it's metadata rather than a status, and the icon is what
   separates them rather than a font weight.
+- **A finding names the control the player can actually reach.** A declared
+  local build rate the plan had to outgrow reads "{item} — capped at
+  {capIpm}/min here, and this plan needs {neededIpm}/min", not the
+  import-shortfall sentence, because that one says to add a source and the
+  factory may have no source rows at all. Two conditions that need different
+  actions get different sentences, even when the number in them is the same.
+  Both figures go through the shared `rate()` helper, so a whole number reads
+  `20/min` rather than `20.0/min`, matching every rate in the app.
 - Findings group under four sentence-case headings: "Above your
   tier", "Cross-factory flows", "Supply & power", "Alts you haven't
   collected". Rows are `bg-bg-raised` cards with a severity icon
