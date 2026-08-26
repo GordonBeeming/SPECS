@@ -114,6 +114,58 @@ describe("<FactoryLedgerTable />", () => {
     expect(screen.queryByText(/No flows yet/i)).not.toBeInTheDocument();
   });
 
+  it("keeps a node-fed row with no machines yet, while still dropping a balanced intermediate", () => {
+    // Water wells bound before any water-using machine exists produce
+    // no machine flow at all, so the row nets to zero while carrying
+    // 300/min of real supply. Hiding it leaves the player no way to
+    // see what the wells deliver. The Iron Ingot row is the control:
+    // it nets to zero with no supply behind it, and must stay hidden.
+    const ledger = ledgerWith([
+      {
+        itemId: "Desc_Water_C",
+        itemName: "Water",
+        isFluid: true,
+        producedPerMinute: 0,
+        consumedPerMinute: 0,
+        netPerMinute: 0,
+        fromNodesPerMinute: 300,
+      },
+      {
+        itemId: "Desc_IronIngot_C",
+        itemName: "Iron Ingot",
+        isFluid: false,
+        producedPerMinute: 30,
+        consumedPerMinute: 30,
+        netPerMinute: 0,
+      },
+    ]);
+    render(<FactoryLedgerTable ledger={ledger} itemNames={new Map()} />);
+    expect(screen.getByText("Water")).toBeInTheDocument();
+    expect(screen.getByText(/300\.0/)).toBeInTheDocument();
+    expect(screen.queryByText("Iron Ingot")).not.toBeInTheDocument();
+    expect(screen.queryByText(/balances out exactly/i)).not.toBeInTheDocument();
+  });
+
+  it("keeps a link-fed row with no machines yet", () => {
+    // Same shape as the node case, through the other supply route: an
+    // incoming logistics link lands before anything consumes it.
+    const ledger = ledgerWith([
+      {
+        itemId: "Desc_Coal_C",
+        itemName: "Coal",
+        isFluid: false,
+        producedPerMinute: 0,
+        consumedPerMinute: 0,
+        netPerMinute: 0,
+        fromLinksPerMinute: 120,
+      },
+    ]);
+    render(<FactoryLedgerTable ledger={ledger} itemNames={new Map()} />);
+    expect(screen.getByText("Coal")).toBeInTheDocument();
+    expect(screen.getByText(/120\.0/)).toBeInTheDocument();
+    expect(screen.queryByText(/balances out exactly/i)).not.toBeInTheDocument();
+  });
+
   it("carries a unit on every rate cell, fluid or solid", () => {
     // Regresses #61: "PRODUCED 60.0 / CONSUMED 60.0" carried no unit at
     // all, unlike the plan graph which labels every edge. Two

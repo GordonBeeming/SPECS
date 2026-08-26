@@ -12,7 +12,18 @@ export function FactoryLedgerTable({ ledger, itemNames }: FactoryLedgerTableProp
   // ledger context, but not a product or a shortfall, and listing it
   // alongside ones that are is what sent an intermediate (Iron Ingot
   // +0.0/min) to a factory card reading as though it were exported.
-  const visibleFlows = ledger.flows.filter((f) => Math.abs(f.netPerMinute) > FLOW_EPS);
+  //
+  // Node and link supply are exempt, because `netPerMinute` counts
+  // machines only. Water wells bound before any water-using machine
+  // exists net to zero while delivering 300/min, and that row is the
+  // only place the bound supply is visible at all — the backend adds
+  // it to the ledger for exactly that reason.
+  const visibleFlows = ledger.flows.filter(
+    (f) =>
+      Math.abs(f.netPerMinute) > FLOW_EPS ||
+      (f.fromNodesPerMinute ?? 0) > FLOW_EPS ||
+      (f.fromLinksPerMinute ?? 0) > FLOW_EPS,
+  );
 
   if (visibleFlows.length === 0) {
     return (
