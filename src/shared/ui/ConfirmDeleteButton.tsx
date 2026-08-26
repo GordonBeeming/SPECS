@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 
 interface ConfirmDeleteButtonProps {
@@ -30,6 +30,7 @@ export function ConfirmDeleteButton({
   disabled,
 }: ConfirmDeleteButtonProps) {
   const [armed, setArmed] = useState(false);
+  const statusId = useId();
   const buttonRef = useRef<HTMLButtonElement | null>(null);
 
   // Matches the modal Escape-to-close convention: arming is a pending
@@ -93,11 +94,15 @@ export function ConfirmDeleteButton({
         onBlur={() => setArmed(false)}
         disabled={disabled}
         // Static, not "Click to confirm …" once armed: the live region
-        // below is the one channel that announces arming, so a screen
-        // reader that re-announces a refocused element's name on every
-        // render doesn't also read a second, differently-worded version
-        // of the same fact.
+        // below is the one channel that announces the *transition*, so a
+        // screen reader that re-announces a refocused element's name
+        // doesn't also read a second, differently-worded version of the
+        // same fact. The description covers the other half — a live
+        // region only reaches someone already listening when it changes,
+        // so focus arriving on an already-armed button reads the state
+        // from here instead.
         aria-label={label}
+        aria-describedby={armed ? statusId : undefined}
         title={armed ? undefined : `${label} — click again to confirm`}
         className={
           armed
@@ -114,6 +119,7 @@ export function ConfirmDeleteButton({
           reports once armed — a trackpad user with no hover gets the
           same information a screen reader user does. */}
       <span
+        id={statusId}
         role="status"
         aria-live="polite"
         className={armed ? "text-xs font-medium text-danger" : "sr-only"}

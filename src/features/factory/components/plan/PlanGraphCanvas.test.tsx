@@ -15,10 +15,9 @@ vi.mock("@xyflow/react", async (importOriginal) => ({
 import { ImportInsteadHitOverlay } from "./PlanGraphCanvas";
 
 describe("<ImportInsteadHitOverlay />", () => {
-  // perf-001: this used to be `RecipeStepNodeCard`'s own `zoom` prop
-  // and the formula it drove. Moving `useViewport()` into this small,
-  // separate component is what stops every recipe card re-rendering on
-  // every pan/zoom frame — see PlanGraphCanvas.tsx's own comment. The
+  // `useViewport()` lives in this small, separate component so that a
+  // pan or zoom frame re-renders one overlay rather than every recipe
+  // card — see PlanGraphCanvas.tsx's own comment. The
   // formula itself is unchanged, so this is the same coverage that
   // used to live in PlanNodes.test.tsx, re-pointed at its new home.
   it("sizes its own box to reach 24 CSS px after the canvas transform, unclipped, at any zoom", () => {

@@ -4,9 +4,9 @@ import { FLOW_EPS, isReportable } from "@/shared/format/rates";
 /** Everything a Current-sources row derives from its own inputs before
  * it can render — pulled out of the per-row JSX because the branches
  * below (`capOverSupply` on or off) change what several of these mean
- * at once, and that cross-branch coupling is what let a sentence built
- * from the wrong pair of them ship (see `PlanWarningsBanner`'s sibling
- * `hyg-001` fix in the sources panel's tooltip). */
+ * at once, and that cross-branch coupling is how a sentence built from
+ * the wrong pair of them reads as correct in one branch and contradicts
+ * itself in the other. */
 export interface SourceRowMetrics {
   /** What the last solve actually pulled from this source. */
   supplying: number;

@@ -628,7 +628,7 @@ describe("<SourcesPanel /> — a raised cap the exporter can't actually cover", 
   });
 
   it("names the row's own cap as the gap, not what it's currently sending", async () => {
-    // hyg-001: the general sentence asserts supplying + gapIpm = needed,
+    // The general sentence asserts supplying + gapIpm = needed,
     // true outside capOverSupply but not inside it. Here needed = the
     // 30/min cap and supplying is also 30 (what the graph resolved
     // against that same bad cap) — the general sentence would print

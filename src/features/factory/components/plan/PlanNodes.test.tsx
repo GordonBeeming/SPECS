@@ -275,12 +275,12 @@ describe("RecipeStepNodeCard", () => {
     expect(screen.getByText("import instead")).toBeDisabled();
   });
 
-  // The zoom-driven sizing formula moved to `ImportInsteadHitOverlay`
-  // in PlanGraphCanvas.tsx (perf-001 — only the canvas subscribes to
-  // the live pan/zoom now), and is covered there. What belongs to this
-  // card is the clip that keeps that overlay off its neighbours.
+  // The zoom-driven sizing formula lives in `ImportInsteadHitOverlay`
+  // in PlanGraphCanvas.tsx, the only component subscribed to the live
+  // pan/zoom, and is covered there. What belongs to this card is the
+  // clip that keeps that overlay off its neighbours.
   it("clips the hit area to the offer block, so it can never reach the sibling switch-recipe control", () => {
-    // a11y-001, measured in the running app: at fit-view zoom the
+    // Measured in the running app: at fit-view zoom the
     // overlay grows past the offer block and into the "Switch to base
     // recipe" callout beneath it, silently hijacking that click. jsdom
     // never lays out real pixels, so this can't re-measure the gap —

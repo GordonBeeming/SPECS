@@ -102,10 +102,10 @@ describe("deriveSourceRowMetrics", () => {
 
     it("reads the cap itself as the ask, not what the graph resolved against it", () => {
       // supplying (15) deliberately differs from the cap (30) here —
-      // the batch's own fixture had them coincide at 30, which is
-      // exactly what let `needed = supplying + unassignedIpm` (the
-      // formula from outside this branch) go unnoticed: with equal
-      // values both formulas land on the same number by accident.
+      // `supplying` (15) and the cap (30) are deliberately different.
+      // Equal values make `needed = supplying + unassignedIpm` and
+      // `needed = cap` agree by coincidence, so a fixture that lets them
+      // coincide cannot tell a correct formula from a wrong one.
       const metrics = deriveSourceRowMetrics({
         sourceId: "f-exporter",
         ipmCap: 30,

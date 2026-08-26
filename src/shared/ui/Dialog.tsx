@@ -56,11 +56,15 @@ export function Dialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  // Traps Tab inside the dialog per the WAI-ARIA APG modal pattern: an
-  // opaque scrim covers the rest of the app, so without this a Tab past
-  // the last control reaches controls a sighted keyboard user can't see
-  // are still live behind it. Wraps at the edges only — everything
+  // Traps Tab inside the dialog per the WAI-ARIA APG modal pattern. The
+  // scrim covers the whole viewport (`bg-fg/30` and a blur, so it dims
+  // rather than hides), but it only stops clicks — the controls behind
+  // it stay focusable, so without this a Tab past the last one lands
+  // somewhere the user cannot see. Wraps at the edges only: everything
   // between the first and last focusable control still tabs normally.
+  // The list is re-read on every press, so a control that disables
+  // itself while the dialog is open drops out of the cycle rather than
+  // becoming a dead stop.
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {

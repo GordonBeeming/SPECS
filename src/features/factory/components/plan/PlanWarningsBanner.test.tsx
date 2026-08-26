@@ -139,10 +139,11 @@ describe("<PlanWarningsBanner />", () => {
   });
 
   it("keeps action buttons outside the live region, so a warning changing elsewhere doesn't re-announce every button", () => {
-    // a11y-005: the region used to wrap the whole list, so any warning
-    // mutating anywhere re-announced every row's button label along
-    // with it. The live text still has to carry the warning, though —
-    // that's the positive control in the same test.
+    // A live region wrapping the whole list re-announces every row's
+    // button label whenever any warning mutates, which lands on a user
+    // mid-interaction with one of those buttons. The live text still
+    // has to carry the warning, though — that's the positive control
+    // in the same test.
     render(
       <PlanWarningsBanner
         onRaiseRate={vi.fn()}

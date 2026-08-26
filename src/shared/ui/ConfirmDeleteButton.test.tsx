@@ -140,4 +140,29 @@ describe("<ConfirmDeleteButton />", () => {
     expect(button).toHaveAttribute("aria-label", "Delete");
     expect(screen.getByRole("status")).toHaveTextContent("Click again to confirm");
   });
+
+  it("describes the armed state on the button itself, so focus arriving late still reads it", () => {
+    // A live region only reaches someone already listening when it
+    // changes. Someone who tabs onto this button after it was armed —
+    // by an earlier press, or by reading the row from the top — gets
+    // nothing from the region, and would hear only "Delete" on a
+    // control where the next press deletes. The description is what
+    // covers arriving into the state rather than witnessing it.
+    renderButton();
+    const button = screen.getByRole("button", { name: "Delete" });
+    expect(button).not.toHaveAttribute("aria-describedby");
+
+    fireEvent.click(button);
+
+    const describedBy = button.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy as string)).toHaveTextContent(
+      "Click again to confirm",
+    );
+
+    // The positive control: disarming takes the description away again,
+    // so it can never describe a button that is no longer armed.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(button).not.toHaveAttribute("aria-describedby");
+  });
 });
