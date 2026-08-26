@@ -335,7 +335,7 @@ function planWarningText(w: PlanWarning): string {
     case "localCapExceeded":
       return `${w.itemName} — capped at ${rate(w.capIpm)} here, and this plan needs ${rate(w.neededIpm)}`;
     case "exportOverTarget":
-      return `${w.itemName} exports ${w.exportIpm.toFixed(1)}/min but the plan makes ${w.producedIpm.toFixed(1)}`;
+      return `${w.itemName} — export promises ${rate(w.exportIpm)}, the plan only makes ${rate(w.producedIpm)}`;
     case "fluidSurplus":
       return `${w.ipm.toFixed(1)}/min of ${w.itemName} fluid surplus will stall`;
     case "optimizerFellBack":
