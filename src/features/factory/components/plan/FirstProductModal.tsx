@@ -116,6 +116,21 @@ export function FirstProductModal({
         </>
       }
     >
+      {/* Enter commits, the way it did when this card was a `<form>`.
+          The action buttons live in `Dialog`'s footer, outside this
+          subtree, so a form element here could never reach its own
+          submit button — this restores the keyboard path without one.
+          `defaultPrevented` is what keeps it off the product combobox:
+          Headless UI consumes Enter to pick an option, so an Enter that
+          selected something never reaches this. */}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
+      <div
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || e.defaultPrevented) return;
+          e.preventDefault();
+          submit();
+        }}
+      >
       <p className="text-center text-sm text-fg-muted">
         Pick a product and a rate — the production graph builds itself. Recipes, sources and
         exports can all change later.
@@ -163,6 +178,7 @@ export function FirstProductModal({
           className="h-12 w-32 rounded-lg border border-border bg-bg px-3 text-center text-2xl font-semibold tabular-nums text-fg outline-none focus:border-primary"
         />
         <span className="text-lg text-fg-muted">/min</span>
+      </div>
       </div>
     </Dialog>
   );

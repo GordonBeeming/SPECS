@@ -10,7 +10,7 @@ to a list screen is recorded as a finding rather than treated as the way through
 | ---------- | ----- | ------ |
 | tier-0     | done — shipped as PR #126, merged `fbf6b410` | #113–#121, #124, #125 fixed |
 | tiers-1-2  | done — shipped as PR #133, merged `d33c37c0` | #127–#131 fixed, #132 open |
-| tiers-3-4  | done — findings shipped | #147–#160 fixed |
+| tiers-3-4  | done — shipped as PR #167 | #147–#160 fixed |
 | tiers-5-6  | not started | — |
 | tiers-7-8  | not started | — |
 | tier-9     | not started | — |
@@ -469,7 +469,7 @@ Screenshot: [Validate clean after the fixes](screenshots/2026-08-12-full-sweep-t
 | --- | --- |
 | Tier 0 | shipped — PR #126, merged `fbf6b410` |
 | Tiers 1–2 | shipped — PR #133, merged `d33c37c0` |
-| Tiers 3–4 | shipped — #147–#160 fixed, checkpoint re-run clean on the fixed build |
+| Tiers 3–4 | shipped as PR #167 — #147–#160 fixed, checkpoint re-run clean on the fixed build |
 
 #133 sat draft on two blockers, both of them regressions its own fixes had
 introduced, and both invisible to a green suite. #134 was a plan save dropping

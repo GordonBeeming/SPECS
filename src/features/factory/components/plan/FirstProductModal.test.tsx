@@ -141,6 +141,46 @@ describe("<FirstProductModal />", () => {
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
+  it("commits on Enter from the rate field, the way it did as a form", async () => {
+    // The action buttons live in Dialog's footer, outside this card's
+    // own subtree, so there is no form element that could reach its
+    // submit button. Enter has to be handled directly or the keyboard
+    // path is gone: pick a product, type a rate, press Enter.
+    const user = userEvent.setup();
+    const { onConfirm } = renderModal();
+    await user.click(await screen.findByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: /Computer/ }));
+    const rate = screen.getByLabelText("Items per minute");
+    fireEvent.change(rate, { target: { value: "2.5" } });
+    fireEvent.keyDown(rate, { key: "Enter" });
+    expect(onConfirm).toHaveBeenCalledWith("Desc_Computer_C", 2.5);
+  });
+
+  it("leaves an Enter that something else already handled alone", async () => {
+    // The control that makes the naive version wrong. The product
+    // picker takes Enter to choose an option and marks it handled, and
+    // an Enter that selected a product must not also commit the dialog
+    // behind it. Simulated by a descendant that consumes the key during
+    // dispatch, which is what Headless UI does — a `defaultPrevented`
+    // passed to `fireEvent` would not, since it is read-only.
+    const user = userEvent.setup();
+    const { onConfirm } = renderModal();
+    await user.click(await screen.findByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: /Computer/ }));
+    const rate = screen.getByLabelText("Items per minute");
+    fireEvent.change(rate, { target: { value: "2.5" } });
+
+    // A product IS selected here, so a commit would succeed — that is
+    // what makes the assertion below mean something.
+    rate.addEventListener("keydown", (e) => e.preventDefault(), { once: true });
+    fireEvent.keyDown(rate, { key: "Enter" });
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // Positive control: the identical event, unconsumed, does commit.
+    fireEvent.keyDown(rate, { key: "Enter" });
+    expect(onConfirm).toHaveBeenCalledWith("Desc_Computer_C", 2.5);
+  });
+
   it("'Skip for now' keeps the factory and closes without picking a product", async () => {
     const user = userEvent.setup();
     const { onConfirm, onDeleteFactory, onSkip } = renderModal();
