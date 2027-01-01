@@ -57,6 +57,7 @@ export interface PlanDesignerViewProps {
       window's own close button is the exit) and no Pop-out button. */
   popped?: boolean;
   onBack: () => void;
+  onFloorDirtyChange?: (dirty: boolean) => void;
   /** Used by first-run cancel — delete the factory and leave. */
   onDeleted: () => void;
 }
@@ -66,7 +67,7 @@ export interface PlanDesignerViewProps {
  * the factory should make, the graph computes itself, and edits
  * auto-save in the background.
  */
-export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDeleted }: PlanDesignerViewProps) {
+export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDeleted, onFloorDirtyChange }: PlanDesignerViewProps) {
   const detail = useFactoryDetail(factoryId);
   const factories = useFactoryList();
   const items = useItems();
@@ -174,6 +175,11 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
   }, [sourceCoverageKey, recomputePlan]);
   const graph = designer.compute?.kind === "ok" ? designer.compute.graph : null;
   const computeError = designer.compute?.kind === "err" ? designer.compute.error : null;
+  const lastFloorGraph = useRef(graph);
+  useEffect(() => {
+    if (graph) lastFloorGraph.current = graph;
+  }, [graph]);
+  const floorGraph = graph ?? lastFloorGraph.current;
   // Targets are what makes a plan a plan — a factory with products to
   // build has one to re-solve whether or not any recipe was ever
   // recorded against it. Counting recipes instead reads as "nothing
@@ -334,7 +340,7 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
     setConfirmReoptimize(false);
   };
 
-  const planViewControls = graph && graph.nodes.length > 0 && (
+  const planViewControls = (graph?.nodes.length || (floorVisited && floorGraph)) && (
     <div role="group" aria-label="Factory plan view"
       className={showFloor ? "ml-auto flex gap-1 rounded-xl border border-border bg-bg-raised p-1"
         : "flex gap-1 border-b border-border bg-bg-raised px-4 py-1"}>
@@ -657,18 +663,27 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
           </div>
         )}
 
-        {floorVisited && graph && (
-          <div hidden={!showFloor} className="absolute inset-0 z-20 min-h-0">
-            <FactoryFloorView
-              key={factoryId}
-              factoryId={factoryId}
-              playthroughId={playthrough.data?.id}
-              currentTier={currentTier}
-              graph={graph}
-              worldX={detail.data?.factory.worldX}
-              worldY={detail.data?.factory.worldY}
-              onDirtyChange={setFloorDirty}
-            />
+        {floorVisited && floorGraph && (
+          <div hidden={!showFloor} className={`absolute inset-0 z-20 min-h-0 ${showFloor ? "flex flex-col" : "hidden"}`}>
+            {!graph && <p role="status" className="border-b border-border bg-bg-raised px-4 py-2 text-xs text-fg-muted">
+              Showing the last computed floor. Open Flow to see the current plan status.
+            </p>}
+            <div className="min-h-0 flex-1">
+              <FactoryFloorView
+                key={factoryId}
+                factoryId={factoryId}
+                playthroughId={playthrough.data?.id}
+                currentTier={currentTier}
+                graph={floorGraph}
+                worldX={detail.data?.factory.worldX}
+                worldY={detail.data?.factory.worldY}
+                onDirtyChange={(dirty) => {
+                  floorDirtyRef.current = dirty;
+                  setFloorDirty(dirty);
+                  onFloorDirtyChange?.(dirty);
+                }}
+              />
+            </div>
           </div>
         )}
 

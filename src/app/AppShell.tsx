@@ -105,6 +105,7 @@ export function AppShell() {
   // Which factory the full-screen plan designer is editing, and where
   // its back button returns to.
   const [planFactoryId, setPlanFactoryId] = useState<string | null>(null);
+  const [floorDirty, setFloorDirty] = useState(false);
   const [planFirstRun, setPlanFirstRun] = useState(false);
   const [planReturnRoute, setPlanReturnRoute] = useState<Route>("factories");
 
@@ -115,6 +116,13 @@ export function AppShell() {
     if (!pendingRoute) return;
     const next = takePendingRoute();
     if (!next || !isRoute(next)) return;
+    if (route === "plan" && floorDirty) {
+      if (next === "plan") {
+        useNavStore.getState().takePendingFactoryId();
+        takePlanFirstRunFlag();
+      }
+      return;
+    }
     if (next === "plan") {
       // openPlanDesigner pairs the route with a pending factory id;
       // without one there's nothing to design — ignore the request.
@@ -125,7 +133,7 @@ export function AppShell() {
       setPlanReturnRoute((prev) => (route === "plan" ? prev : route));
     }
     setRoute(next);
-  }, [pendingRoute, takePendingRoute, route]);
+  }, [pendingRoute, takePendingRoute, route, floorDirty]);
 
   // First-paint convenience: if nothing is open but a previous run
   // touched at least one playthrough, auto-select the most-recently-
@@ -196,6 +204,7 @@ export function AppShell() {
     ) {
       setRoute("home");
       setPlanFactoryId(null);
+      setFloorDirty(false);
     }
     prevPlaythroughId.current = playthroughId;
   }, [playthroughId, reset, setRoute, setPlanFactoryId]);
@@ -221,7 +230,8 @@ export function AppShell() {
               "loud green badge" feedback — it's now a tiny indicator
               you only notice when something's wrong. */}
           <HealthBadge />
-          <PlaythroughSwitcher />
+          {floorDirty && <span role="status" className="text-xs text-warning">Save or discard floor changes before leaving.</span>}
+          <PlaythroughSwitcher disabled={floorDirty} />
           <Button
             variant="ghost"
             onClick={() => setShowValidate(true)}
@@ -257,8 +267,10 @@ export function AppShell() {
             <PlanDesignerView
               factoryId={planFactoryId}
               firstRun={planFirstRun}
-              onBack={() => setRoute(planReturnRoute)}
+              onFloorDirtyChange={setFloorDirty}
+              onBack={() => { setFloorDirty(false); setRoute(planReturnRoute); }}
               onDeleted={() => {
+                setFloorDirty(false);
                 setPlanFactoryId(null);
                 setRoute(planReturnRoute);
               }}

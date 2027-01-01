@@ -15,7 +15,7 @@ import { CreatePlaythroughModal } from "./CreatePlaythroughModal";
  * controls (tier, amplifier supply, share/import) live on the Home
  * surface so this menu stays focused.
  */
-export function PlaythroughSwitcher() {
+export function PlaythroughSwitcher({ disabled = false }: { disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -80,16 +80,17 @@ export function PlaythroughSwitcher() {
     <div className="relative" ref={wrapperRef}>
       <Button
         variant="ghost"
+        disabled={disabled}
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-expanded={open && !disabled}
       >
         <FolderOpen className="h-4 w-4" />
         <span className="max-w-[16rem] truncate">{label}</span>
         <ChevronDown className="h-3 w-3 opacity-60" />
       </Button>
 
-      {open && (
+      {open && !disabled && (
         // Plain interactive popover — not a WAI-ARIA `menu` (which would
         // commit us to roving focus / arrow-key nav). `<button>` children
         // are still tab-focusable and announced with their own labels, which

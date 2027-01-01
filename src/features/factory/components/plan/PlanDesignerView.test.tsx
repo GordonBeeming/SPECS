@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -23,6 +23,14 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
     onCloseRequested: () => Promise.resolve(() => {}),
     destroy: () => Promise.resolve(),
   }),
+}));
+vi.mock("./PlanGraphCanvas", () => ({
+  PlanGraphCanvas: () => <div>Production flow</div>,
+}));
+vi.mock("../../floor/FactoryFloorView", () => ({
+  FactoryFloorView: ({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) => (
+    <input aria-label="Floor draft" onChange={() => onDirtyChange(true)} />
+  ),
 }));
 
 // A plan with no targets renders the first-product prompt instead of the
@@ -210,6 +218,41 @@ describe("<PlanDesignerView /> — the first-product prompt", () => {
       await screen.findByRole("dialog", { name: /what should .* make/i }),
     ).toBeInTheDocument();
   });
+});
+
+it("preserves the floor draft when a later graph compute fails", async () => {
+  vi.spyOn(plannerApi, "getPlan").mockResolvedValue({
+    factoryId: "f1",
+    targets: [{ itemId: "Desc_Coal_C", ipm: 20, exportIpm: null }],
+    includeSam: false,
+    recipeOverrides: {},
+    imports: [],
+    layout: [],
+  });
+  const compute = vi.spyOn(plannerApi, "computePlan").mockResolvedValue({
+    kind: "ok",
+    graph: {
+      nodes: [{ kind: "raw", nodeKey: "coal", itemId: "Desc_Coal_C", itemName: "Coal", ipm: 20, claimedSupplyIpm: 20 }],
+      edges: [], totalMachines: 0, totalPowerMw: 0, extractorCount: 0,
+      extractorPowerMw: 0, rawDemand: {}, warnings: [], samForced: false,
+      uncollectedAlts: [], existingProducers: [],
+    },
+  });
+  const user = userEvent.setup();
+  renderPlan();
+  await user.click(await screen.findByRole("button", { name: "Factory floor" }));
+  const draft = screen.getByLabelText("Floor draft");
+  fireEvent.change(draft, { target: { value: "Moved a machine" } });
+  compute.mockRejectedValue(new Error("Planner unavailable"));
+  await user.click(screen.getByRole("button", { name: "Flow" }));
+  fireEvent.change(screen.getByLabelText("Rate for Coal"), { target: { value: "30" } });
+  fireEvent.blur(screen.getByLabelText("Rate for Coal"));
+  await screen.findByText(/This plan can't be computed right now/);
+  await user.click(screen.getByRole("button", { name: "Factory floor" }));
+  expect(screen.getByLabelText("Floor draft")).toBe(draft);
+  expect(draft).toHaveValue("Moved a machine");
+  await user.click(screen.getByRole("button", { name: "Flow" }));
+  expect(screen.getByText(/This plan can't be computed right now/)).toBeVisible();
 });
 
 describe("<PlanDesignerView /> — Add power", () => {

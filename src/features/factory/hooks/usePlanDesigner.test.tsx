@@ -19,6 +19,14 @@ function emptyPlan(factoryId: string): FactoryPlan {
   };
 }
 
+function emptyGraph(): PlanGraph {
+  return {
+    nodes: [], edges: [], totalMachines: 0, totalPowerMw: 0,
+    extractorCount: 0, extractorPowerMw: 0, rawDemand: {}, warnings: [],
+    samForced: false, uncollectedAlts: [], existingProducers: [],
+  };
+}
+
 function wrapper({ children }: { children: ReactNode }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
@@ -72,6 +80,54 @@ describe("usePlanDesigner — addExternalSource dedup", () => {
   });
 });
 
+describe("usePlanDesigner — saved plan baseline", () => {
+  const saveResult = { graph: emptyGraph(), machineIds: [], linkIds: [] };
+
+  it.each(["save", "flush"] as const)("persists a reverted draft through %s after another window saves", async (write) => {
+    const original = emptyPlan("fac-dest");
+    const getPlan = vi.mocked(plannerApi.getPlan).mockResolvedValue(original);
+    const save = vi.spyOn(plannerApi, "savePlan").mockImplementation(async () => {
+      getPlan.mockResolvedValue(original);
+      return saveResult;
+    });
+    const { result } = renderHook(() => usePlanDesigner("fac-dest"), { wrapper });
+    await waitFor(() => expect(result.current.working).not.toBeNull());
+
+    act(() => result.current.setRecipeOverride("iron", "local-recipe"));
+    getPlan.mockResolvedValue({ ...original, includeSam: true });
+    await act(async () => { await result.current.planQuery.refetch(); });
+    await waitFor(() => expect(result.current.planQuery.data?.includeSam).toBe(true));
+    expect(result.current.working).toMatchObject({ includeSam: false, recipeOverrides: { iron: "local-recipe" } });
+
+    act(() => result.current.setRecipeOverrides({}));
+    expect(result.current.dirty).toBe(true);
+    await act(async () => { await result.current[write](); });
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      recipeOverrides: {}, options: expect.objectContaining({ includeSam: false }),
+    }));
+    await waitFor(() => expect(result.current.dirty).toBe(false));
+  });
+
+  it("uses an acknowledged write while the saved-plan refetch is pending", async () => {
+    const original = emptyPlan("fac-dest");
+    const getPlan = vi.mocked(plannerApi.getPlan).mockResolvedValue(original);
+    const save = vi.spyOn(plannerApi, "savePlan").mockResolvedValue(saveResult);
+    const { result } = renderHook(() => usePlanDesigner("fac-dest"), { wrapper });
+    await waitFor(() => expect(result.current.working).not.toBeNull());
+
+    let finishRefetch!: (plan: FactoryPlan) => void;
+    getPlan.mockReturnValue(new Promise<FactoryPlan>((resolve) => { finishRefetch = resolve; }));
+    act(() => result.current.setIncludeSam(true));
+    await act(async () => { await result.current.save(); });
+    expect(result.current.planQuery.data?.includeSam).toBe(false);
+    expect(result.current.dirty).toBe(false);
+
+    await act(async () => { await result.current.flush(); });
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => { finishRefetch({ ...original, includeSam: true }); });
+  });
+});
+
 describe("usePlanDesigner — a factory supplies the entire input", () => {
   const plastic = "Desc_Plastic_C";
   const targets = [
@@ -81,6 +137,7 @@ describe("usePlanDesigner — a factory supplies the entire input", () => {
 
   function cutGraph(sourceFactoryId: string | null): PlanGraph {
     return {
+      ...emptyGraph(),
       nodes: [{
         kind: "import",
         nodeKey: `import:${plastic}`,
@@ -90,16 +147,6 @@ describe("usePlanDesigner — a factory supplies the entire input", () => {
         allocations: sourceFactoryId ? [{ sourceFactoryId, resolvedIpm: 120 }] : [],
         unassignedIpm: sourceFactoryId ? 0 : 120,
       }],
-      edges: [],
-      totalMachines: 0,
-      totalPowerMw: 0,
-      extractorCount: 0,
-      extractorPowerMw: 0,
-      rawDemand: {},
-      warnings: [],
-      samForced: false,
-      uncollectedAlts: [],
-      existingProducers: [],
     };
   }
 

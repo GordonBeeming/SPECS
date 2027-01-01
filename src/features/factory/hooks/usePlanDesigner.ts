@@ -70,9 +70,11 @@ function importNode(graph: PlanGraph, itemId: string) {
 export function usePlanDesigner(factoryId: string, fullImportItemId: string | null = null) {
   const playthrough = useCurrentPlaythrough();
   const queryClient = useQueryClient();
+  const playthroughId = playthrough.data?.id ?? null;
+  const planKey = useMemo(() => [...queryKeys.factory.plan(factoryId), playthroughId] as const, [factoryId, playthroughId]);
 
   const planQuery = useQuery({
-    queryKey: [...queryKeys.factory.plan(factoryId), playthrough.data?.id ?? null] as const,
+    queryKey: planKey,
     queryFn: () => plannerApi.getPlan(factoryId),
     enabled: !!playthrough.data,
   });
@@ -99,6 +101,11 @@ export function usePlanDesigner(factoryId: string, fullImportItemId: string | nu
   // local edits" = working differs from it (not from the just-refetched data).
   const seededFor = useRef<string | null>(null);
   const lastSeeded = useRef<PlanWorkingState | null>(null);
+  type AcknowledgedWrite = { key: typeof planKey; queryUpdateCount: number | undefined; working: PlanWorkingState };
+  const [acknowledgedWrite, setAcknowledgedWrite] = useState<AcknowledgedWrite | null>(null);
+  const acknowledgedWriteRef = useRef<AcknowledgedWrite | null>(null);
+  const activePlanKey = useRef(planKey);
+  activePlanKey.current = planKey;
   const workingRef = useRef<PlanWorkingState | null>(null);
   workingRef.current = working;
   const fullImportPreview = useQuery({
@@ -216,11 +223,18 @@ export function usePlanDesigner(factoryId: string, fullImportItemId: string | nu
   /** Re-solve against the current world without editing the plan. */
   const recompute = useCallback(() => setComputeNonce((n) => n + 1), []);
 
-  const persisted = planQuery.data;
+  const persistedWorking = useCallback((write = acknowledgedWriteRef.current) => {
+    const query = queryClient.getQueryState<FactoryPlan>(planKey);
+    // The mutation response can arrive before its invalidation refetch. Until
+    // the query advances, the acknowledged write is newer than its cached read.
+    if (write?.key === planKey && write.queryUpdateCount === query?.dataUpdateCount) return write.working;
+    return query?.data ? workingFromPlan(query.data) : null;
+  }, [planKey, queryClient]);
+  const { data: persisted, dataUpdatedAt } = planQuery;
   const dirty = useMemo(() => {
-    if (!working || !persisted) return false;
-    return !statesEqual(working, workingFromPlan(persisted));
-  }, [working, persisted]);
+    const saved = persistedWorking(acknowledgedWrite);
+    return Boolean(working && saved && !statesEqual(working, saved));
+  }, [working, persisted, dataUpdatedAt, persistedWorking, acknowledgedWrite]);
 
   const update = useCallback((fn: (prev: PlanWorkingState) => PlanWorkingState) => {
     setWorking((prev) => (prev ? fn(prev) : prev));
@@ -437,7 +451,12 @@ export function usePlanDesigner(factoryId: string, fullImportItemId: string | nu
           recipeOverrides: next.recipeOverrides,
           options: { includeSam: next.includeSam, solverBudgetMs: solverBudgetMs() },
         });
-        lastSeeded.current = next;
+        if (activePlanKey.current === planKey) {
+          const write = { key: planKey, queryUpdateCount: queryClient.getQueryState(planKey)?.dataUpdateCount, working: next };
+          acknowledgedWriteRef.current = write;
+          setAcknowledgedWrite(write);
+          lastSeeded.current = next;
+        }
         invalidateAfterSave();
         return result;
       } catch (err) {
@@ -453,15 +472,16 @@ export function usePlanDesigner(factoryId: string, fullImportItemId: string | nu
       }
     });
     return pending;
-  }, [factoryId, invalidateAfterSave]);
+  }, [factoryId, invalidateAfterSave, planKey, queryClient]);
 
   const save = useCallback((): Promise<SavePlanResult | null> => {
     const current = workingRef.current;
-    if (!current || (lastSeeded.current && statesEqual(current, lastSeeded.current))) {
+    const saved = persistedWorking();
+    if (!current || (saved && statesEqual(current, saved))) {
       return saveInFlight.current ?? Promise.resolve(null);
     }
     return persist(current);
-  }, [persist]);
+  }, [persist, persistedWorking]);
 
   const importEntireInput = useCallback(async (sourceFactoryId: string): Promise<number | null> => {
     const itemId = fullImportItemId;
@@ -489,7 +509,8 @@ export function usePlanDesigner(factoryId: string, fullImportItemId: string | nu
       workingRef.current = next;
       setWorking(next);
     }
-    if (!saveInFlight.current && lastSeeded.current && statesEqual(next, lastSeeded.current)) {
+    const savedWorking = persistedWorking();
+    if (!saveInFlight.current && savedWorking && statesEqual(next, savedWorking)) {
       return demand;
     }
     const saved = await persist(next);
@@ -504,7 +525,7 @@ export function usePlanDesigner(factoryId: string, fullImportItemId: string | nu
     return node?.kind === "import"
       ? node.allocations.find((allocation) => allocation.sourceFactoryId === sourceFactoryId)?.resolvedIpm ?? null
       : null;
-  }, [factoryId, fullImportItemId, fullImportPreview.data, fullImportPreview.isFetching, fullImportPreview.isSuccess, persist, working]);
+  }, [factoryId, fullImportItemId, fullImportPreview.data, fullImportPreview.isFetching, fullImportPreview.isSuccess, persist, persistedWorking, working]);
 
   // Background autosave: once edits settle (and the graph computed
   // without a structural error), persist — leaving the screen can't
@@ -525,10 +546,7 @@ export function usePlanDesigner(factoryId: string, fullImportItemId: string | nu
   /** Awaitable flush for navigation (Back). */
   const flush = useCallback(async () => {
     await saveInFlight.current;
-    const current = workingRef.current;
-    if (current && (!lastSeeded.current || !statesEqual(current, lastSeeded.current))) {
-      await saveRef.current();
-    }
+    await saveRef.current();
   }, []);
 
   return {
