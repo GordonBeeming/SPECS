@@ -7,18 +7,15 @@ import {
   Info,
   LayoutDashboard,
   MapPin,
-  Moon,
   Network,
   Rocket,
   Share2,
   ShieldCheck,
-  Sun,
   TrainTrack,
   Zap,
 } from "lucide-react";
 import { AboutModal } from "@/features/about/components/AboutModal";
 import { Button } from "@/shared/ui/Button";
-import { useThemeMode } from "@/shared/theme/useThemeMode";
 import { HealthBadge } from "@/features/health/components/HealthBadge";
 import { HomeView } from "@/features/home/components/HomeView";
 import { LibraryView } from "@/features/library/components/LibraryView";
@@ -78,13 +75,18 @@ const NAV: ReadonlyArray<{ id: Route; label: string; Icon: typeof BookOpen }> = 
   { id: "library", label: "Library", Icon: BookOpen },
 ];
 
+const NAV_GROUPS = [
+  { label: "Workspace", routes: ["home", "map", "factories", "network"] },
+  { label: "Infrastructure", routes: ["resources", "logistics", "trains", "power"] },
+  { label: "Progress", routes: ["elevator", "alts", "library"] },
+] as const satisfies ReadonlyArray<{ label: string; routes: readonly Route[] }>;
+
 const ROUTE_IDS = new Set<string>([...NAV.map((n) => n.id), "plan"]);
 function isRoute(s: string): s is Route {
   return ROUTE_IDS.has(s);
 }
 
 export function AppShell() {
-  const { mode, toggle } = useThemeMode();
   const [route, setRoute] = useState<Route>("home");
   const [showAbout, setShowAbout] = useState(false);
   const [showValidate, setShowValidate] = useState(false);
@@ -233,9 +235,6 @@ export function AppShell() {
           <Button variant="ghost" onClick={() => setShowAbout(true)} aria-label="About">
             <Info className="h-4 w-4" />
           </Button>
-          <Button variant="ghost" onClick={toggle} aria-label="Toggle theme">
-            {mode === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </Button>
         </div>
       </header>
       {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
@@ -270,35 +269,33 @@ export function AppShell() {
       <div className="flex flex-1 overflow-hidden">
         <nav
           aria-label="Main"
-          className="flex w-48 shrink-0 flex-col gap-1 border-r border-border p-3"
+          className="flex w-40 shrink-0 flex-col gap-5 overflow-y-auto border-r border-border bg-bg-raised/60 px-3 py-4 sm:w-48"
         >
-          {NAV
-            // Until the user opens a playthrough, the per-playthrough
-            // tabs render as empty-state hints. Hide them so the empty
-            // home page is the obvious next step — Library stays
-            // visible because the dataset is global.
-            .filter(
-              ({ id }) =>
-                playthroughId !== null || id === "home" || id === "library",
-            )
-            .map(({ id, label, Icon }) => {
-              const active = route === id;
-              return (
-                <button
-                  key={id}
-                  onClick={() => setRoute(id)}
-                  aria-current={active ? "page" : undefined}
-                  className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-                    active
-                      ? "bg-primary text-white"
-                      : "text-fg-muted hover:bg-border hover:text-fg"
-                  }`}
-                >
-                  <Icon className="h-4 w-4" />
-                  {label}
-                </button>
-              );
-            })}
+          {NAV_GROUPS.map((group) => {
+            const entries = group.routes.flatMap((id) => {
+              const entry = NAV.find((item) => item.id === id);
+              return entry && (playthroughId !== null || id === "home" || id === "library") ? [entry] : [];
+            });
+            if (!entries.length) return null;
+            return (
+              <section key={group.label} aria-label={group.label} className="space-y-1">
+                <h2 className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-fg-muted">{group.label}</h2>
+                {entries.map(({ id, label, Icon }) => {
+                  const active = route === id;
+                  return (
+                    <button key={id} type="button" onClick={() => setRoute(id)}
+                      aria-current={active ? "page" : undefined}
+                      className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-primary ${active
+                        ? "border-primary/30 bg-primary/15 text-fg shadow-sm"
+                        : "border-transparent text-fg-muted hover:bg-border/60 hover:text-fg"}`}>
+                      <Icon className={`h-4 w-4 shrink-0 ${active ? "text-primary" : ""}`} />
+                      {label}
+                    </button>
+                  );
+                })}
+              </section>
+            );
+          })}
         </nav>
 
         <main className="flex-1 overflow-auto p-6">

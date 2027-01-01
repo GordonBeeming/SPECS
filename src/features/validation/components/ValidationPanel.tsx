@@ -223,6 +223,7 @@ function findingTarget(f: Finding): (() => void) | null {
     case "unlockedAltAboveTier":
       return () => nav.goTo("alts");
     case "linkTransportAboveTier":
+    case "linkTransportOverCapacity":
     case "linkOverdraw":
     case "linkSourceMissingProduct":
       return () => nav.goTo("logistics");
@@ -234,6 +235,10 @@ function findingTarget(f: Finding): (() => void) | null {
     case "machineOverPortCapacity":
     case "segmentOverBeltCapacity":
     case "segmentOverPipeCapacity":
+    case "exportProductionShort":
+    case "exportSplitterTier":
+    case "exportSplitNeedsReview":
+    case "exportSplitLayout":
     case "fluidSegmentNoPipeAtTier": {
       const id = f.factoryId;
       return () => openPlanDesigner(id);
@@ -277,8 +282,35 @@ function findingText(f: Finding): string {
       return `${f.factoryName}: ${f.recipeName} not collected yet (${
         f.inPlan && f.inMachines ? "plan + machines" : f.inPlan ? "plan" : "machines"
       })`;
+    case "linkTransportOverCapacity": {
+      const unit = f.transportKind === "pipe" ? " m³/min" : "/min";
+      return `${f.fromFactoryName} → ${f.toFactoryName}: ${f.itemName} needs ${splitRate(f.requestedIpm, unit)}. The selected ${f.transportKind} plan carries ${splitRate(f.capacityIpm, unit)}.`;
+    }
     case "linkOverdraw":
       return `${f.fromFactoryName}: links draw ${f.drawnIpm.toFixed(1)}/min of ${f.itemName}, exports cover ${f.availableIpm.toFixed(1)}`;
+    case "exportProductionShort":
+      return `${f.factoryName}: produce at least ${splitRate(f.missingIpm)} more ${f.itemName} to cover local use and committed exports.`;
+    case "exportSplitterTier":
+      return `${f.factoryName}: splitting ${f.itemName} on one belt needs Conveyor Splitters and Mergers from Tier ${f.requiredTier}. Review the layout if routing from separate machine outputs.`;
+    case "exportSplitNeedsReview":
+      if (f.reliesOnImports) {
+        return `${f.factoryName}: ${f.itemName} belt layout needs review. Check that incoming deliveries cover the local demand before those rates can be used in a split.`;
+      }
+      if (f.suggestedProductionIpm != null) {
+        return `${f.factoryName}: ${f.itemName} belt layout needs review. Producing ${splitRate(f.suggestedProductionIpm)} would give a one-trunk split with the planned deliveries. Keep the surplus outlet draining and check the extra machine and input capacity.`;
+      }
+      return `${f.factoryName}: ${f.itemName} belt layout needs review. Try separate source belts, a different splitter and merger layout, or a production rate that gives the branches simpler ratios.`;
+    case "exportSplitLayout": {
+      const { beltMark, feedbackLanes, feedbackIpm, outletLanes, splitterStages, trunkIpm } = f.layout;
+      const stages = splitterStages.map((outputs) => `${outputs}-way`).join(", then ");
+      const outlets = f.outlets.map(
+        (outlet, index) => `${outletLanes[index]} to ${outlet.name} (${splitRate(outlet.ipm)})`,
+      );
+      const feedback = feedbackLanes > 0
+        ? ` Merge ${feedbackLanes} lane${feedbackLanes === 1 ? "" : "s"} back into the trunk before the first splitter (${splitRate(feedbackIpm)}).`
+        : "";
+      return `${f.factoryName}: one ${f.itemName} split uses a Mk.${beltMark} trunk at ${splitRate(trunkIpm)}. Split each incoming lane ${stages}. Merge lanes for each outlet: ${outlets.join(", ")}.${feedback} The split assumes steady supply and clear outlets. Check placement in game.`;
+    }
     case "linkSourceMissingProduct":
       return `${f.fromFactoryName} → ${f.toFactoryName}: link carries ${f.itemName}, which the source doesn't plan`;
     case "planIssue":
@@ -318,6 +350,10 @@ function findingText(f: Finding): string {
     case "checkFailed":
       return `${f.factoryName ? `${f.factoryName}: ` : ""}${f.area} check couldn't run — ${f.reason}`;
   }
+}
+
+function splitRate(ipm: number, unit = "/min"): string {
+  return `${ipm.toLocaleString("en-AU", { maximumFractionDigits: 3 })}${unit}`;
 }
 
 function planWarningText(w: PlanWarning): string {

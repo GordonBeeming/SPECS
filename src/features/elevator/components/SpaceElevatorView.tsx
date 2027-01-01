@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronRight, Loader2, Rocket } from "lucide-react";
+import { AlertTriangle, Clock, ChevronDown, ChevronRight, Loader2, Rocket } from "lucide-react";
 import { Card } from "@/shared/ui/Card";
 import { Badge } from "@/shared/ui/Badge";
 import { Icon } from "@/shared/ui/Icon";
@@ -31,18 +31,6 @@ export function SpaceElevatorView() {
   const overview = useElevatorOverview();
   const currentTier = playthrough.data?.currentTier ?? 0;
 
-  if (!playthrough.data) {
-    return (
-      <Card>
-        <h1 className="text-xl font-semibold text-primary">Space Elevator</h1>
-        <p className="mt-2 text-sm text-fg-muted">
-          Open a playthrough from the header to see Project Assembly requirements
-          against your production.
-        </p>
-      </Card>
-    );
-  }
-
   // The "next" phase is the first one not yet delivered — everything after it
   // is greyed out as future work.
   const phases = overview.data?.phases ?? [];
@@ -68,26 +56,50 @@ export function SpaceElevatorView() {
     return m;
   }, [phases]);
 
+  if (!playthrough.data) {
+    return (
+      <Card>
+        <h1 className="text-xl font-semibold text-primary">Space Elevator</h1>
+        <p className="mt-2 text-sm text-fg-muted">
+          Open a playthrough from the header to see Project Assembly requirements
+          against your production.
+        </p>
+      </Card>
+    );
+  }
+
+  const nextPhase = phases[nextPhaseIdx];
+  const plannedParts = nextPhase?.parts.filter((part) => freeRate(part) > 0).length ?? 0;
+  const supplied = nextPhase && nextPhase.parts.length > 0 && plannedParts === nextPhase.parts.length;
+  const minutes = supplied ? Math.max(...nextPhase.parts.map((part) => part.requiredQuantity / freeRate(part))) : null;
+  const displayOrder = phases.map((_, index) => index).sort((a, b) => Number(b === nextPhaseIdx) - Number(a === nextPhaseIdx));
+
   return (
     <div className="flex h-full flex-col gap-4 overflow-y-auto">
-      <Card>
-        <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <div>
-            <h1 className="flex items-center gap-2 text-xl font-semibold text-primary">
-              <Rocket className="h-5 w-5" />
-              Space Elevator
-            </h1>
-            <p className="mt-1 text-sm text-fg-muted">
-              Each Project Assembly phase and what it needs delivered, against what
-              your network makes. Expand a part to see which factories produce it
-              and how much is free versus already spoken for.
-            </p>
+      <section className="rounded-2xl border border-primary/25 bg-gradient-to-br from-primary/15 via-bg-raised to-bg-raised p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="rounded-xl bg-primary/15 p-3 text-primary"><Rocket className="h-6 w-6" /></div>
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-fg">Space Elevator</h1>
+              <p className="text-sm text-fg-muted">{nextPhase ? `Phase ${nextPhase.phase} · ${nextPhase.name}` : "Project Assembly"}</p>
+            </div>
           </div>
-          <div className="text-xs text-fg-muted tabular-nums">
-            current tier <span className="font-mono">{currentTier}</span>
-          </div>
+          <Badge tone="neutral">Tier {currentTier}</Badge>
         </div>
-      </Card>
+        {nextPhase && (
+          <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border pt-4 text-sm">
+            <Badge tone={supplied ? "success" : "warning"}>
+              {supplied ? "Production ready" : `${plannedParts} of ${nextPhase.parts.length} parts available`}
+            </Badge>
+            {minutes !== null && (
+              <span className="inline-flex items-center gap-2 text-fg-muted">
+                <Clock className="h-4 w-4" /> About {duration(minutes)} from zero stock at current free rates
+              </span>
+            )}
+          </div>
+        )}
+      </section>
 
       {overview.isError ? (
         <Card>
@@ -104,7 +116,8 @@ export function SpaceElevatorView() {
           </div>
         </Card>
       ) : (
-        phases.map((phase, idx) => {
+        displayOrder.map((idx) => {
+          const phase = phases[idx];
           const done = phaseDone(phase, currentTier);
           const isFuture = nextPhaseIdx !== -1 && idx > nextPhaseIdx;
           const isNext = idx === nextPhaseIdx;
@@ -134,7 +147,7 @@ function PhaseCard({
   phaseNumbersByItem: Map<string, number[]>;
 }) {
   return (
-    <Card className={state === "future" ? "opacity-60" : undefined}>
+    <Card className={state === "active" ? "border-primary/35" : undefined}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-semibold text-fg">
           Phase {phase.phase} — {phase.name}
@@ -171,12 +184,21 @@ function PhaseCard({
   );
 }
 
+function freeRate(part: ElevatorPartProgress): number {
+  return r3(part.producers.reduce((sum, producer) => sum + Math.max(0, producer.availablePerMinute), 0));
+}
+
+function duration(minutes: number): string {
+  const total = Math.ceil(minutes);
+  const hours = Math.floor(total / 60);
+  return hours > 0 ? `${hours}h ${total % 60}m` : `${total}m`;
+}
+
 function partStatus(part: ElevatorPartProgress): { tone: "success" | "warning" | "danger"; label: string } {
   if (part.producers.length === 0) return { tone: "danger", label: "No producer" };
-  const freeRaw = part.producers.reduce((s, p) => s + Math.max(0, p.availablePerMinute), 0);
   // Round before branching so a sub-rounding sliver (f32 noise) doesn't read as a
   // green "0/min free" — that rounds to zero and belongs in "All committed".
-  const free = r3(freeRaw);
+  const free = freeRate(part);
   if (free <= 0) return { tone: "warning", label: "All committed" };
   return { tone: "success", label: `${rate(free)}/min free` };
 }
@@ -197,7 +219,7 @@ function PartRow({
       <button
         type="button"
         onClick={() => hasProducers && setOpen((v) => !v)}
-        className="flex w-full items-center gap-3 text-left"
+        className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-2 py-1 text-left enabled:hover:bg-border/30 focus-visible:outline-2 focus-visible:outline-primary"
         aria-expanded={hasProducers ? open : undefined}
         disabled={!hasProducers}
       >
@@ -211,14 +233,14 @@ function PartRow({
           <span className="h-4 w-4 shrink-0" />
         )}
         <Icon itemId={part.itemId} alt={part.itemName} className="h-6 w-6" />
-        <span className="min-w-0 flex-1 truncate font-medium text-fg">{part.itemName}</span>
+        <span className="min-w-36 flex-1 font-medium text-fg">{part.itemName}</span>
         <span className="shrink-0 text-sm text-fg-muted tabular-nums">
           need <span className="font-mono text-fg">{num.format(part.requiredQuantity)}</span>
         </span>
-        <span className="w-32 shrink-0 whitespace-nowrap text-right text-sm text-fg-muted tabular-nums">
+        <span className="shrink-0 whitespace-nowrap text-right text-sm text-fg-muted tabular-nums">
           making <span className="font-mono text-fg">{rate(part.totalProducedPerMinute)}</span>/min
         </span>
-        <span className="w-32 shrink-0 text-right">
+        <span className="shrink-0 text-right">
           <Badge tone={status.tone}>{status.label}</Badge>
         </span>
       </button>

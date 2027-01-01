@@ -9,6 +9,7 @@ use crate::features::factory::repo as factory_repo;
 use crate::features::logistics::repo as logistics_repo;
 use crate::features::factory::commands::compose_ledger_with_supply;
 use crate::features::planner::commands::saved_plan_graph;
+use crate::features::planner::dto::PlanWarning;
 use crate::features::planner::repo as plan_repo;
 use crate::features::planner::tier;
 use crate::features::playthrough::state::ActivePlaythrough;
@@ -57,6 +58,10 @@ pub(crate) fn validate_impl(db: &PlaythroughDb, gd: &GameData) -> AppResult<Vali
     let claims = db.with(|c| nodes_repo::claims_all(c).map_err(AppError::from))?;
     let water_groups = db.with(|c| nodes_repo::water_groups_all(c).map_err(AppError::from))?;
     let links = db.with(|c| logistics_repo::link_list(c).map_err(AppError::from))?;
+    let mut outbound_by_factory: HashMap<&str, Vec<_>> = HashMap::new();
+    for link in &links {
+        outbound_by_factory.entry(&link.from_factory_id).or_default().push(link);
+    }
     let targets = db.with(|c| plan_repo::plan_targets_all(c).map_err(AppError::from))?;
     // Whole-graph relaxation, so it's solved once for the sweep rather
     // than per factory.
@@ -73,9 +78,9 @@ pub(crate) fn validate_impl(db: &PlaythroughDb, gd: &GameData) -> AppResult<Vali
     // problem, as long as the grid overall covers the draw. Only surface
     // these once the grid is actually short (see below).
     let mut per_factory_deficits: Vec<(String, String, f32)> = Vec::new();
-    // (factory, item) pairs produced by manual machine banks — legacy
-    // factories without saved plans still legitimately feed links.
-    let mut manual_produced: HashSet<(String, String)> = HashSet::new();
+    // Local output from machines and resource claims can feed links
+    // even when the factory has no saved plan declaring an export.
+    let mut locally_produced = HashSet::new();
 
     for f in &factories {
         let fref = FactoryRef { factory_id: f.id.clone(), factory_name: f.name.clone() };
@@ -86,32 +91,11 @@ pub(crate) fn validate_impl(db: &PlaythroughDb, gd: &GameData) -> AppResult<Vali
         })?;
         domain::check_machines_tier(&fref, &machines, tier, gd, &mut findings);
         let machine_alts = domain::check_machines_locked_alts(&machines, tier, &unlocked, gd);
-        for m in &machines {
-            if let Some(r) = gd.recipe(&m.recipe_id) {
-                for o in &r.outputs {
-                    manual_produced.insert((f.id.clone(), o.item_id.clone()));
-                }
-            }
-        }
-
         // Saved plan: recompute and inspect. A failure to even load one
         // factory's plan must not kill the sweep — report it and move on
         // (validation reports, never blocks).
         let mut plan_alts: Vec<String> = Vec::new();
-        // Machine-side raw demand per item, for folding generator fuel
-        // draw onto the same claimed-supply comparison below. Filled from
-        // the saved plan's raw_demand when there is one; a factory with
-        // no saved plan falls back to its machines' direct ingredient
-        // draw below (see `has_plan_graph`) rather than staying empty.
-        let mut machine_raw_demand: HashMap<String, f32> = HashMap::new();
-        // Just the graph's own portion of `machine_raw_demand` — the
-        // part `check_plan_graph`'s forwarded `RawShort` actually
-        // covers. Kept separate from `machine_raw_demand` once manual
-        // rows are folded in below, so the generator-fuel check can
-        // tell "already reported" apart from "just happens to share a
-        // HashMap entry with something that was".
-        let mut demand_reported_elsewhere: HashMap<String, f32> = HashMap::new();
-        let mut has_plan_graph = false;
+        let mut demand_reported_elsewhere = HashMap::new();
         match saved_plan_graph(db, gd, &f.id) {
             Err(e) => findings.push(Finding {
                 severity: Severity::Warning,
@@ -136,32 +120,16 @@ pub(crate) fn validate_impl(db: &PlaythroughDb, gd: &GameData) -> AppResult<Vali
                 plan_alts =
                     domain::check_plan_graph(&fref, &graph, tier, &unlocked, gd, &mut findings);
                 domain::check_plan_graph_capacity(&fref, &graph, tier, gd, &mut findings);
-                machine_raw_demand = graph.raw_demand.clone();
-                demand_reported_elsewhere = graph.raw_demand.clone();
-                // The graph only accounts for the machines it generated
-                // — plan saves deliberately leave manual rows
-                // (`plan_node_key IS NULL`) untouched, so a manual
-                // foundry sitting alongside a computed plan is a real,
-                // separate claimant on the same supply that raw_demand
-                // never saw. Fold its direct ingredient draw into the
-                // total, but *not* into `demand_reported_elsewhere` —
-                // nothing has reported the manual portion anywhere, so
-                // it must never be skipped as "already covered".
-                let manual_machines = db.with(|c| {
-                    factory_repo::manual_machines_for_factory(c, &f.id).map_err(AppError::from)
-                })?;
-                if !manual_machines.is_empty() {
-                    let manual_ledger = compose_ledger_with_supply(
-                        &f.id, &manual_machines, gd, &HashMap::new(), &[], &HashMap::new(), tier,
-                    );
-                    for flow in &manual_ledger.flows {
-                        if flow.consumed_per_minute > 0.0 {
-                            *machine_raw_demand.entry(flow.item_id.clone()).or_insert(0.0) +=
-                                flow.consumed_per_minute;
+                demand_reported_elsewhere = graph
+                    .warnings
+                    .iter()
+                    .filter_map(|warning| match warning {
+                        PlanWarning::RawShort { item_id, demand_ipm, .. } => {
+                            Some((item_id.clone(), *demand_ipm))
                         }
-                    }
-                }
-                has_plan_graph = true;
+                        _ => None,
+                    })
+                    .collect();
             }
         }
 
@@ -183,6 +151,15 @@ pub(crate) fn validate_impl(db: &PlaythroughDb, gd: &GameData) -> AppResult<Vali
         // Power. `claims`/`water_groups` are already loaded once above
         // for the whole sweep — pass them through rather than letting
         // this re-query both whole-playthrough tables on every factory.
+        let link_supply = domain::incoming_link_supply(&links, &f.id);
+        let ledger = compose_ledger_with_supply(
+            &f.id, &machines, gd, &claims, &water_groups, &link_supply, tier,
+        );
+        for flow in &ledger.flows {
+            if flow.produced_per_minute > 0.0 || flow.from_nodes_per_minute > 0.0 {
+                locally_produced.insert((f.id.clone(), flow.item_id.clone()));
+            }
+        }
         match power_balance_with_supply(db, gd, &f.id, &claims, &water_groups, tier) {
             Ok(balance) => {
                 grid_generated += balance.generated_mw;
@@ -190,20 +167,10 @@ pub(crate) fn validate_impl(db: &PlaythroughDb, gd: &GameData) -> AppResult<Vali
                 if balance.net_mw < -0.001 {
                     per_factory_deficits.push((f.id.clone(), f.name.clone(), balance.net_mw));
                 }
-                // Total available supply, not claims alone: a claimed
-                // node is one source, but a factory that refines its own
-                // fuel (Fuel from an Oil Refinery, say) never claims a
-                // node for it — `compose_ledger_with_supply` is the same
-                // machinery the factory ledger uses to fold claimed-node
-                // output, manufactured production and imports into one
-                // per-item figure, so generator demand gets checked
-                // against what's actually available instead of only what
-                // came off a node.
-                let link_supply = domain::incoming_link_supply(&links, &f.id);
-                let ledger = compose_ledger_with_supply(
-                    &f.id, &machines, gd, &claims, &water_groups, &link_supply, tier,
-                );
-                let supply: HashMap<String, f32> = ledger
+                // Use gross production and consumption together. Netting
+                // production here would subtract recipe-backed generator
+                // inputs again when we compare against the full demand.
+                let supply = ledger
                     .flows
                     .iter()
                     .map(|flow| {
@@ -211,27 +178,15 @@ pub(crate) fn validate_impl(db: &PlaythroughDb, gd: &GameData) -> AppResult<Vali
                             flow.item_id.clone(),
                             flow.from_nodes_per_minute
                                 + flow.from_links_per_minute
-                                + flow.net_per_minute.max(0.0),
+                                + flow.produced_per_minute,
                         )
                     })
                     .collect();
-                // A factory without a saved plan graph has no
-                // `raw_demand` (there's no graph to compute it from), but
-                // its manual machine rows are real claimants on the same
-                // supply pool — `ledger` above already folds their direct
-                // ingredient draw per item, so use that instead of
-                // leaving demand at zero and missing e.g. a legacy
-                // foundry's coal draw competing with its coal generators.
-                let machine_demand: HashMap<String, f32> = if has_plan_graph {
-                    machine_raw_demand
-                } else {
-                    ledger
-                        .flows
-                        .iter()
-                        .filter(|flow| flow.consumed_per_minute > 0.0)
-                        .map(|flow| (flow.item_id.clone(), flow.consumed_per_minute))
-                        .collect()
-                };
+                let machine_demand = ledger
+                    .flows
+                    .iter()
+                    .map(|flow| (flow.item_id.clone(), flow.consumed_per_minute))
+                    .collect();
                 domain::check_generator_supply(
                     &fref,
                     &machine_demand,
@@ -241,24 +196,38 @@ pub(crate) fn validate_impl(db: &PlaythroughDb, gd: &GameData) -> AppResult<Vali
                     &no_automated_supply,
                     &mut findings,
                 );
+                if let Some(outbound) = outbound_by_factory.get(f.id.as_str()) {
+                    domain::check_export_belts(
+                        &fref,
+                        &ledger,
+                        outbound,
+                        &balance.fuel_flows,
+                        &factory_names,
+                        tier,
+                        gd,
+                        &mut findings,
+                    );
+                }
             }
-            Err(e) => findings.push(Finding {
-                severity: Severity::Warning,
-                category: Category::SupplyPower,
-                kind: FindingKind::CheckFailed {
-                    area: "power".to_string(),
-                    factory_name: Some(f.name.clone()),
-                    reason: e.to_string(),
-                },
-            }),
+            Err(e) => {
+                findings.push(Finding {
+                    severity: Severity::Warning,
+                    category: Category::SupplyPower,
+                    kind: FindingKind::CheckFailed {
+                        area: "power".to_string(),
+                        factory_name: Some(f.name.clone()),
+                        reason: e.to_string(),
+                    },
+                });
+            }
         }
     }
 
     domain::check_claims(&claims, tier, gd, &mut findings);
     domain::check_claim_port_capacity(&claims, tier, gd, &mut findings);
     domain::check_unlocked_alts_tier(&unlocked, tier, gd, &mut findings);
-    domain::check_links_tier(&links, &factory_names, tier, gd, &mut findings);
-    domain::check_flows(&targets, &links, &manual_produced, &factory_names, gd, &mut findings);
+    domain::check_link_transport(&links, &factory_names, tier, gd, &mut findings);
+    domain::check_flows(&targets, &links, &locally_produced, &factory_names, gd, &mut findings);
     let alt_shopping_list = domain::build_alt_shopping_list(&alt_hits, gd, &mut findings);
 
     if grid_consumed > grid_generated + 0.001 {
@@ -540,6 +509,84 @@ mod tests {
             "manual production must satisfy the source check: {ks:?}"
         );
         assert!(!ks.iter().any(|k| matches!(k, FindingKind::LinkOverdraw { .. })));
+    }
+
+    #[test]
+    fn checks_the_selected_belt_after_import_demand_increases() {
+        let db = open_test_db(1);
+        let gd = GameData::from_bundled().unwrap();
+        insert_factory(&db, "src", "Ironworks");
+        insert_factory(&db, "dst", "Control units");
+        let plan = r#"{"kind":"belt","segments":[{"mark":1,"count":1,"perUnitCapacity":60,"unlockTier":0}],"totalCapacityPerMinute":60,"utilisationPct":100,"minUnlockTier":0,"locked":false}"#;
+        db.with(|c| {
+            logistics_repo::link_insert(
+                c, "iron", "src", "dst", "Desc_IronIngot_C", 60.0, "belt", plan, None, None, NOW,
+            )
+        }).unwrap();
+        let over_capacity = |report: &ValidationReport| report.findings.iter().any(|finding| {
+            matches!(&finding.kind, FindingKind::LinkTransportOverCapacity {
+                link_id, requested_ipm, capacity_ipm, ..
+            } if link_id == "iron" && *requested_ipm == 70.0 && *capacity_ipm == 60.0)
+        });
+        assert!(!over_capacity(&validate_impl(&db, &gd).unwrap()));
+        db.with(|c| logistics_repo::link_update(c, "iron", 70.0, "belt", plan, None, None, NOW))
+            .unwrap();
+        assert!(over_capacity(&validate_impl(&db, &gd).unwrap()));
+    }
+
+    #[test]
+    fn belt_export_split_uses_actual_production_and_keeps_local_demand() {
+        let db = open_test_db(1);
+        let gd = GameData::from_bundled().unwrap();
+        insert_factory(&db, "src", "Ironworks");
+        insert_factory(&db, "dst", "Control units");
+        insert_machine(&db, "src", "Build_SmelterMk1_C", "Recipe_IngotIron_C");
+        insert_machine(&db, "src", "Build_ConstructorMk1_C", "Recipe_IronRod_C");
+        db.with(|c| {
+            logistics_repo::link_insert(
+                c, "iron", "src", "dst", "Desc_IronIngot_C", 12.0, "belt", "null", None, None, NOW,
+            )
+        })
+        .unwrap();
+
+        let report = validate_impl(&db, &gd).unwrap();
+        assert!(report.findings.iter().any(|finding| {
+            matches!(&finding.kind, FindingKind::ExportSplitLayout { outlets, layout, .. }
+                if outlets.len() == 3
+                    && outlets[0].name == "Control units"
+                    && outlets[1].ipm == 15.0
+                    && outlets[2].ipm == 3.0
+                    && layout.outlet_lanes == [4, 5, 1]
+                    && layout.feedback_lanes == 2)
+        }), "{:?}", report.findings);
+
+        db.with(|c| logistics_repo::link_update(c, "iron", 20.0, "belt", "null", None, None, NOW))
+            .unwrap();
+        let report = validate_impl(&db, &gd).unwrap();
+        assert!(report.findings.iter().any(|finding| {
+            matches!(&finding.kind, FindingKind::ExportProductionShort { missing_ipm, .. }
+                if *missing_ipm == 5.0)
+        }), "{:?}", report.findings);
+
+        insert_factory(&db, "empty", "Unbuilt supplier");
+        db.with(|c| {
+            logistics_repo::link_insert(
+                c, "incoming", "empty", "src", "Desc_IronIngot_C", 5.0, "belt", "null", None, None, NOW,
+            )
+        })
+        .unwrap();
+        let report = validate_impl(&db, &gd).unwrap();
+        assert!(report.findings.iter().any(|finding| {
+            matches!(&finding.kind, FindingKind::ExportProductionShort { factory_id, missing_ipm, .. }
+                if factory_id == "empty" && *missing_ipm == 5.0)
+        }), "{:?}", report.findings);
+        assert!(report.findings.iter().any(|finding| {
+            matches!(&finding.kind, FindingKind::ExportSplitNeedsReview { factory_id, relies_on_imports: true, .. }
+                if factory_id == "src")
+        }), "{:?}", report.findings);
+        assert!(!report.findings.iter().any(|finding| {
+            matches!(&finding.kind, FindingKind::ExportSplitLayout { factory_id, .. } if factory_id == "src")
+        }), "{:?}", report.findings);
     }
 
     #[test]
@@ -1080,6 +1127,102 @@ mod tests {
             graph_coal_demand,
             report.findings
         );
+    }
+
+    #[test]
+    fn playthrough_validate_counts_planned_nuclear_fuel_once() {
+        use crate::features::planner::dto::{PlanTargetSpec, SavePlanInput};
+
+        let db = open_test_db(8);
+        let gd = GameData::from_bundled().unwrap();
+        insert_factory(&db, "f1", "Nuclear Power");
+        let saved = crate::features::planner::commands::plan_save_impl(
+            &db,
+            &gd,
+            SavePlanInput {
+                factory_id: "f1".into(),
+                targets: vec![PlanTargetSpec {
+                    item_id: "Desc_NuclearWaste_C".into(),
+                    ipm: 20.0,
+                    export_ipm: None,
+                }],
+                imports: vec![],
+                recipe_overrides: Default::default(),
+                options: Default::default(),
+            },
+            NOW,
+        )
+        .unwrap();
+        let machines = db.with(|c| factory_repo::machines_for_factory(c, "f1")).unwrap();
+        let ledger = compose_ledger_with_supply(
+            "f1", &machines, &gd, &HashMap::new(), &[], &HashMap::new(), 8,
+        );
+        let flow = |item: &str| ledger.flows.iter().find(|flow| flow.item_id == item).unwrap();
+        let rods = flow("Desc_NuclearFuelRod_C");
+        assert!((rods.produced_per_minute - 0.4).abs() < 0.001, "{rods:?}");
+        assert!((rods.consumed_per_minute - 0.4).abs() < 0.001, "{rods:?}");
+
+        let water = flow("Desc_Water_C");
+        let plan_water = saved.graph.raw_demand["Desc_Water_C"];
+        let fresh_water = (-water.net_per_minute).max(plan_water);
+        let pumps = (fresh_water / 120.0).ceil() as i64;
+        let pump_clock = (fresh_water / (pumps as f32 * 120.0) * 10000.0).ceil() / 100.0;
+        db.with(|c| {
+            nodes_repo::water_group_upsert(
+                c, "lake", -50000.0, -50000.0, pumps, pump_clock, None, None,
+                Some("f1"), None, true, NOW,
+            )
+        })
+        .unwrap();
+
+        let report = validate_impl(&db, &gd).unwrap();
+        assert!((report.grid.generated_mw - 5000.0).abs() < 0.01);
+        assert!(
+            !kinds(&report).iter().any(|k| matches!(k, FindingKind::GeneratorFuelShort { .. })),
+            "the planned reactors already have fuel and water: {:?}", report.findings,
+        );
+
+        db.with(|c| {
+            crate::features::power::repo::power_gen_insert(
+                c, "g1", "f1", "Build_GeneratorNuclear_C", "Desc_NuclearFuelRod_C", 1, 50.0,
+                None, NOW,
+            )
+        })
+        .unwrap();
+        let report = validate_impl(&db, &gd).unwrap();
+        assert!((report.grid.generated_mw - 6250.0).abs() < 0.01);
+        for (item, expected_demand, expected_supply) in [
+            ("Desc_NuclearFuelRod_C", 0.5, rods.produced_per_minute),
+            (
+                "Desc_Water_C",
+                water.consumed_per_minute + 120.0,
+                pumps as f32 * 120.0 * pump_clock / 100.0 + water.produced_per_minute,
+            ),
+        ] {
+            assert!(kinds(&report).iter().any(|k| matches!(k,
+                FindingKind::GeneratorFuelShort { item_id, demand_ipm, claimed_ipm, .. }
+                    if item_id == item
+                        && (*demand_ipm - expected_demand).abs() < 0.01
+                        && (*claimed_ipm - expected_supply).abs() < 0.01)),
+                "only the additional placed reactor should increase demand for {item}: {:?}",
+                report.findings);
+        }
+    }
+
+    #[test]
+    fn playthrough_validate_checks_manual_recipe_backed_reactor_without_a_plan() {
+        let db = open_test_db(8);
+        let gd = GameData::from_bundled().unwrap();
+        insert_factory(&db, "f1", "Nuclear Power");
+        insert_machine(&db, "f1", "Build_GeneratorNuclear_C", "Recipe_NuclearWaste_C");
+
+        let report = validate_impl(&db, &gd).unwrap();
+        assert!(kinds(&report).iter().any(|k| matches!(k,
+            FindingKind::GeneratorFuelShort { item_id, demand_ipm, claimed_ipm, .. }
+                if item_id == "Desc_Water_C"
+                    && (*demand_ipm - 240.0).abs() < 0.01
+                    && *claimed_ipm == 0.0)),
+            "one manual reactor still needs its recipe water: {:?}", report.findings);
     }
 
     #[test]

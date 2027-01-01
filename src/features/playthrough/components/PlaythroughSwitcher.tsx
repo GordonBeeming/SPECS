@@ -125,7 +125,7 @@ export function PlaythroughSwitcher() {
                 <div
                   key={p.id}
                   className={`group flex items-center gap-1 rounded-md transition-colors ${
-                    active ? "bg-primary text-white" : "text-fg hover:bg-border"
+                    active ? "bg-primary text-on-bright" : "text-fg hover:bg-border"
                   }`}
                 >
                   <button
@@ -154,7 +154,7 @@ export function PlaythroughSwitcher() {
                             },
                           });
                         }}
-                        className="rounded-md bg-danger px-2 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                        className="rounded-md bg-danger px-2 py-1 text-xs font-medium text-on-bright hover:opacity-90 disabled:opacity-50"
                         aria-label={`Confirm delete ${p.displayName}`}
                       >
                         Delete
@@ -176,7 +176,7 @@ export function PlaythroughSwitcher() {
                       }}
                       aria-label={`Delete ${p.displayName}`}
                       className={`mr-1 rounded p-1 opacity-0 transition-opacity hover:bg-danger/20 hover:text-danger group-hover:opacity-100 focus:opacity-100 ${
-                        active ? "text-white" : "text-fg-muted"
+                        active ? "text-on-bright" : "text-fg-muted"
                       }`}
                     >
                       <Trash2 className="h-3.5 w-3.5" />

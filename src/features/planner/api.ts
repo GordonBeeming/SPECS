@@ -52,11 +52,13 @@ export const plannerApi = {
     itemId: string,
     neededIpm: number,
     beneficiaryFactoryId: string | null,
+    spareOnly?: boolean,
   ) =>
     invoke<RaiseExportTargetResult>("factory_plan_raise_export_target", {
       factoryId,
       itemId,
       neededIpm,
       beneficiaryFactoryId,
+      spareOnly,
     }),
 };

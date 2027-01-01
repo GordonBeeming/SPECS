@@ -1,6 +1,15 @@
 import type { ExportOfferProduct } from "@/features/planner/types";
 import { FLOW_EPS, isReportable } from "@/shared/format/rates";
 
+/** Offers already subtract saved links, including this consumer's own request. */
+export function sourceAvailability(product: ExportOfferProduct, savedRequestIpm: number) {
+  const otherDrawIpm = Math.max(0, product.drawnIpm - savedRequestIpm);
+  return {
+    exportIpm: Math.max(0, product.exportIpm - otherDrawIpm),
+    spareIpm: Math.max(0, product.producedIpm - otherDrawIpm),
+  };
+}
+
 /** Everything a Current-sources row derives from its own inputs before
  * it can render — pulled out of the per-row JSX because the branches
  * below (`capOverSupply` on or off) change what several of these mean
@@ -57,16 +66,20 @@ export function deriveSourceRowMetrics(input: {
   resolvedBySource: Map<string, number>;
   product: ExportOfferProduct | null;
   unassignedIpm: number;
+  savedRequestIpm?: number;
 }): SourceRowMetrics {
-  const { sourceId, ipmCap, resolvedBySource, product, unassignedIpm } = input;
+  const { sourceId, ipmCap, resolvedBySource, product, unassignedIpm, savedRequestIpm } = input;
   const supplying = sourceId ? (resolvedBySource.get(sourceId) ?? 0) : 0;
-  const remainingFromOffer = product?.remainingIpm ?? 0;
+  const availability = product && savedRequestIpm !== undefined
+    ? sourceAvailability(product, savedRequestIpm)
+    : null;
+  const remainingFromOffer = availability?.exportIpm ?? product?.remainingIpm ?? 0;
   // Skipped once `unassignedIpm` is already reporting a gap on its
   // own: the solver has that case right (the "topping up" scenario),
   // and the maths there trusts its number over a second guess.
   const capOverSupply =
     sourceId !== null &&
-    product !== null &&
+    (product !== null || savedRequestIpm !== undefined) &&
     ipmCap !== null &&
     ipmCap > remainingFromOffer + FLOW_EPS &&
     !isReportable(unassignedIpm);
@@ -83,7 +96,7 @@ export function deriveSourceRowMetrics(input: {
   const canOpenViaExport =
     product !== null &&
     hasTarget &&
-    (capOverSupply
+    (availability ? availability.spareIpm >= needed - FLOW_EPS : capOverSupply
       ? product.spareIpm >= needed - FLOW_EPS
       : product.spareIpm + supplying >= needed - FLOW_EPS);
   // Never true in the capOverSupply branch: `needed` there already is

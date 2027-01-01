@@ -26,7 +26,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { rate } from "@/shared/format/rates";
 
 import { plannerApi } from "@/features/planner/api";
-import { useThemeMode } from "@/shared/theme/useThemeMode";
+import { planMaterials } from "@/features/factory/planMaterials";
+import { MATERIAL_CANVAS, materialColor } from "@/shared/theme/materialPalette";
+import { materialRouteDash } from "@/shared/theme/materialRoutes";
 import type {
   ExistingProducerSource,
   PlanGraph,
@@ -61,6 +63,7 @@ export interface PlanGraphCanvasProps {
   localItems: Set<string>;
   onSwapRecipe: (itemId: string, recipeId: string) => void;
   onOpenSources: (itemId: string) => void;
+  onChooseImport: (itemId: string) => void;
   onStartExport: (itemId: string, ipm: number) => void;
   onSetExport: (itemId: string, exportIpm: number | null) => void;
   onAddLocal: (itemId: string) => void;
@@ -192,7 +195,7 @@ function renderPlanCard(data: PlanFlowData) {
           standardRecipeId={standardRecipeId}
           importPending={canvas.importPendingItemIds?.has(planNode.itemId) ?? false}
           onSwapRecipe={canvas.onSwapRecipe}
-          onOpenSources={canvas.onOpenSources}
+          onChooseImport={canvas.onChooseImport}
           onStartExport={canvas.onStartExport}
           onSetExport={canvas.onSetExport}
           onImportFromProducer={canvas.onImportFromProducer}
@@ -200,18 +203,23 @@ function renderPlanCard(data: PlanFlowData) {
       );
     }
     case "import":
+      const shortage = canvas.graph.warnings.find(
+        (warning) => warning.kind === "importShort" && warning.itemId === planNode.itemId,
+      );
       return (
         <ImportNodeCard
           node={planNode}
           factoryNames={canvas.factoryNames}
           factoryIcons={canvas.factoryIcons}
           hasLocal={canvas.localItems.has(planNode.itemId)}
+          shortIpm={shortage?.kind === "importShort" ? shortage.gapIpm : 0}
           onOpenSources={canvas.onOpenSources}
+          onChooseImport={canvas.exportByItem.has(planNode.itemId) ? undefined : canvas.onChooseImport}
           onAddLocal={canvas.onAddLocal}
         />
       );
     case "raw":
-      return <RawInputNodeCard node={planNode} />;
+      return <RawInputNodeCard node={planNode} onChooseImport={canvas.onChooseImport} />;
     case "byproduct":
       return <ByproductNodeCard node={planNode} />;
   }
@@ -260,11 +268,7 @@ function autoLayout(graph: PlanGraph): Map<string, { x: number; y: number }> {
 
 function CanvasInner(props: PlanGraphCanvasProps) {
   const { factoryId, graph, layout } = props;
-  // xyflow defaults to colorMode="light", which adds a `light` class
-  // to the canvas — and brand.css scopes every --color-* token under
-  // .light/.dark, so the nodes would flip to light-mode colours inside
-  // a dark app. Follow the app theme instead.
-  const { mode } = useThemeMode();
+
 
   // Click a node → its flows light up (incoming accent, outgoing
   // primary), direct neighbours get a ring, everything else dims.
@@ -327,23 +331,14 @@ function CanvasInner(props: PlanGraphCanvasProps) {
     [graph, savedLayout, computedLayout, props, selectedKey, neighbours, altIntroByNode],
   );
 
-  // Animating 50+ edges visibly hurts pan/zoom framerate; cap it.
-  // With a selection, only the selected node's flows animate.
-  const animate = graph.nodes.length <= 30;
+  const { patterns: routePatterns } = useMemo(() => planMaterials(graph), [graph]);
   const initialEdges: Edge[] = useMemo(
     () =>
       graph.edges.map((e) => {
         const incoming = selectedKey !== null && e.toNode === selectedKey;
         const outgoing = selectedKey !== null && e.fromNode === selectedKey;
         const connected = incoming || outgoing;
-        // Reuse lines (a byproduct fed back into the chain) read amber:
-        // they're the part of the build that stalls everything when the
-        // pipes are wrong, so they must not blend in with primary flows.
-        const stroke = e.isReuse
-          ? "var(--color-warning)"
-          : incoming
-            ? "var(--color-accent, var(--color-primary))"
-            : "var(--color-primary)";
+        const stroke = materialColor(e.itemId);
         return {
           id: e.id,
           source: e.fromNode,
@@ -351,24 +346,25 @@ function CanvasInner(props: PlanGraphCanvasProps) {
           label: `${e.itemName} · ${rate(e.ipm)}${
             e.isReuse ? " (reuse)" : ""
           }`,
-          animated: selectedKey ? connected : animate,
+          ariaLabel: `${e.itemName}, ${rate(e.ipm)}${e.isReuse ? ", reuse" : ""}`,
           style: {
             stroke,
-            strokeWidth: connected ? 3 : 2,
-            opacity: selectedKey && !connected ? 0.15 : 1,
+            strokeWidth: connected ? 3.5 : 1.9,
+            strokeDasharray: materialRouteDash(e.itemId, 3.2, routePatterns),
+            filter: e.isReuse
+              ? "drop-shadow(0 1px 0 var(--color-warning)) drop-shadow(0 -1px 0 var(--color-warning)) drop-shadow(1px 0 0 var(--color-warning)) drop-shadow(-1px 0 0 var(--color-warning))"
+              : undefined,
           },
           labelStyle: {
             fill: "var(--color-fg-muted)",
             fontSize: 10,
-            opacity: selectedKey && !connected ? 0.15 : 1,
           },
           labelBgStyle: {
-            fill: "var(--color-bg-raised)",
-            opacity: selectedKey && !connected ? 0.15 : 1,
+            fill: e.isReuse ? "color-mix(in srgb, var(--color-warning) 12%, var(--color-bg-raised))" : "var(--color-bg-raised)",
           },
         };
       }),
-    [graph, animate, selectedKey],
+    [graph, routePatterns, selectedKey],
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
@@ -428,7 +424,8 @@ function CanvasInner(props: PlanGraphCanvasProps) {
       onNodesChange={onNodesChange}
       onEdgesChange={onEdgesChange}
       nodeTypes={nodeTypes}
-      colorMode={mode}
+      colorMode="dark"
+      style={{ background: MATERIAL_CANVAS }}
       fitViewOptions={{ padding: 0.15 }}
       minZoom={0.1}
       proOptions={{ hideAttribution: true }}
@@ -445,7 +442,7 @@ function CanvasInner(props: PlanGraphCanvasProps) {
           );
       }}
     >
-      <Background />
+      <Background bgColor={MATERIAL_CANVAS} color="#30455b" />
       <Controls />
       <Panel position="top-right">
         <button

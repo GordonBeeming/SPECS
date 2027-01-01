@@ -113,6 +113,26 @@ afterEach(() => {
 });
 
 describe("<PlanDesignerView /> — the first-product prompt", () => {
+  it("shows the export demand inside an empty supplier’s product picker", async () => {
+    vi.spyOn(logisticsApi, "list").mockResolvedValue([{
+      id: "frame-route",
+      fromFactoryId: "f1",
+      toFactoryId: "control-units",
+      itemId: "Desc_ModularFrameHeavy_C",
+      itemsPerMinute: 5,
+      transportKind: "belt",
+      transportPlanJson: "null",
+      createdAt: "2026-05-10T00:00:00Z",
+      updatedAt: "2026-05-10T00:00:00Z",
+    }]);
+    vi.spyOn(plannerApi, "listExportOffers").mockResolvedValue([]);
+    renderPlan();
+
+    const picker = await screen.findByRole("dialog", { name: /what should .* make/i });
+    const shortage = await screen.findByText("5/min needs to be made available for export");
+    expect(picker).toContainElement(shortage);
+  });
+
   it("dismisses on 'Skip for now', keeping the factory with an empty plan", async () => {
     // A Coal Power Station makes power and no item at all, so OK and
     // Delete used to be the only two exits.
@@ -155,11 +175,7 @@ describe("<PlanDesignerView /> — the first-product prompt", () => {
       { itemId: "Desc_Coal_C", tier: 0, standardTier: 0 },
       { itemId: "Desc_IronPlate_C", tier: 0, standardTier: 0 },
     ]);
-    // The add below is removed again well inside the 250ms debounce, so
-    // this compute is expected to be cancelled rather than resolved —
-    // mocked anyway so a timing fluke can't fall through to a real
-    // Tauri call.
-    vi.spyOn(plannerApi, "computePlan").mockResolvedValue({
+    const compute = vi.spyOn(plannerApi, "computePlan").mockResolvedValue({
       kind: "ok",
       graph: {
         nodes: [],
@@ -179,18 +195,15 @@ describe("<PlanDesignerView /> — the first-product prompt", () => {
     const user = userEvent.setup();
     renderPlan();
 
-    await user.click(await screen.findByRole("button", { name: "Skip for now" }));
-    expect(
-      screen.queryByRole("dialog", { name: /what should .* make/i }),
-    ).not.toBeInTheDocument();
-
-    await user.click(screen.getByText("Add product"));
-    await user.click(await screen.findByRole("combobox"));
+    await user.click(await screen.findByRole("combobox", { name: "Product" }));
     await user.click(await screen.findByRole("option", { name: /Iron Plate/ }));
-    await user.click(screen.getByLabelText("Confirm adding Iron Plate"));
     expect(
       screen.queryByRole("dialog", { name: /what should .* make/i }),
     ).not.toBeInTheDocument();
+    await waitFor(() => expect(compute).toHaveBeenCalledWith(expect.objectContaining({
+      factoryId: "f1",
+      targets: [{ itemId: "Desc_IronPlate_C", ipm: 20, exportIpm: null }],
+    })));
 
     await user.click(screen.getByLabelText("Remove Iron Plate"));
     expect(

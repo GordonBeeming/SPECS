@@ -7,7 +7,7 @@ and the code afterwards.
 The base palette comes from the Gordon Beeming personal brand
 (`~/.claude/skills/personal-brand-guidelines/`); SPECS extends it with
 app-specific tokens (success/warn/danger, transport kinds, belt tiers). Every
-new pair has been spot-checked for WCAG 2.1 AA contrast against both modes.
+pair is checked against the dark workspace surfaces.
 
 ## Brand tokens
 
@@ -16,54 +16,26 @@ variables and Tailwind v4 `@theme` tokens. Use Tailwind utilities (`bg-primary`,
 `text-fg-muted`) in components rather than reaching for the variables directly,
 unless an unusual case demands it.
 
-### Light mode
+### Dark workspace
 
-| Token                       | Hex      | Use                                       |
-| --------------------------- | -------- | ----------------------------------------- |
-| `--color-bg`                | `#F8F9FA` | App background                            |
-| `--color-bg-raised`         | `#FFFFFF` | Cards, modals                             |
-| `--color-fg`                | `#1A1A1A` | Primary text                              |
-| `--color-fg-muted`          | `#374151` | Secondary text                            |
-| `--color-primary`           | `#0063B2` | Brand anchor; healthy/active links        |
-| `--color-accent`            | `#0075A3` | Secondary accent                          |
-| `--color-border`            | `#E9ECEF` | Borders, dividers, subtle fills           |
-| `--color-success`           | `#1F7A3A` | Balanced factory, healthy throughput      |
-| `--color-warning`           | `#A8590B` | Underused belt, shared signal block       |
-| `--color-danger`            | `#B91C1C` | Over-capacity link, missing input         |
+| Token | Hex | Use |
+| --- | --- | --- |
+| `--color-bg` | `#101722` | App background |
+| `--color-bg-raised` | `#182334` | Cards and modals |
+| `--color-fg` | `#E9F1F6` | Primary text |
+| `--color-fg-muted` | `#ABBDD0` | Secondary text |
+| `--color-primary` | `#68DFF3` | Focus, selection and primary controls |
+| `--color-accent` | `#7BE1C5` | Secondary accent |
+| `--color-on-bright` | `#0D1723` | Text on bright fills |
+| `--color-border` | `#37495D` | Borders and dividers |
+| `--color-success` | `#73DFA0` | Healthy throughput |
+| `--color-warning` | `#F4C675` | Underuse and capacity warnings |
+| `--color-danger` | `#FF9698` | Missing inputs and over-capacity links |
 
-### Dark mode
-
-| Token                       | Hex      | Use                                       |
-| --------------------------- | -------- | ----------------------------------------- |
-| `--color-bg`                | `#1A1A1A` | App background                            |
-| `--color-bg-raised`         | `#232323` | Cards, modals                             |
-| `--color-fg`                | `#E0E0E0` | Primary text                              |
-| `--color-fg-muted`          | `#D1D5DB` | Secondary text                            |
-| `--color-primary`           | `#46CBFF` | Brand anchor                              |
-| `--color-accent`            | `#0063B2` | Secondary accent                          |
-| `--color-border`            | `#2C2C2C` | Borders, dividers                         |
-| `--color-success`           | `#4ADE80` | Balanced / healthy                        |
-| `--color-warning`           | `#FBBF24` | Underused / warning                       |
-| `--color-danger`            | `#F87171` | Over-capacity / failure                   |
-
-### Transport / belt tier colours
-
-Used for React Flow edge strokes so the user can read transport kind and belt
-tier at a glance.
-
-| Token                       | Light    | Dark     |
-| --------------------------- | -------- | -------- |
-| `--color-belt-mk1`          | `#6B7280` | `#9CA3AF` |
-| `--color-belt-mk2`          | `#0075A3` | `#46CBFF` |
-| `--color-belt-mk3`          | `#15803D` | `#4ADE80` |
-| `--color-belt-mk4`          | `#CA8A04` | `#FCD34D` |
-| `--color-belt-mk5`          | `#C2410C` | `#FB923C` |
-| `--color-belt-mk6`          | `#7C2D92` | `#D8B4FE` |
-| `--color-pipe-mk1`          | `#0D9488` | `#5EEAD4` |
-| `--color-pipe-mk2`          | `#155E75` | `#67E8F9` |
-| `--color-transport-truck`   | `#B45309` | `#FBBF24` |
-| `--color-transport-train`   | `#1E40AF` | `#93C5FD` |
-| `--color-transport-drone`   | `#7C2D92` | `#D8B4FE` |
+Flow and the factory floor use `#111925` for the canvas, `#152233` for the
+occupied foundation footprint and `#30455B` for quiet grid lines. Transport
+marks retain separate colors in `brand.css`. Material routes use the editable
+item palette and a non-color texture.
 
 ## Typography
 
@@ -80,13 +52,10 @@ column-aligned.
 | Caption        | `text-xs text-fg-muted`  |                                  |
 | Numerical      | `tabular-nums font-mono` | for throughput / power readouts |
 
-## Mode handling
+## Appearance
 
-- Tailwind v4 `@custom-variant dark (&:where(.dark, .dark *))` in `brand.css`.
-- First run honours `prefers-color-scheme`. Persisted to
-  `localStorage["specs.theme-mode"]` after manual toggle.
-- The toggle lives in the app shell header. A future settings panel can also
-  offer "system / light / dark"; current MVP is binary.
+SPECS uses one dark theme. The splash, main window and factory pop-outs all
+use the workspace background during startup and document load.
 
 ## Component standards
 
@@ -274,12 +243,14 @@ node markers + draggable factory pins.
   with grab handles. Dragging one onto another pin assigns that
   factory as the source — same ghost-line gesture as node binding,
   green over a valid drop target. Self-drops are rejected.
-- **Quick-create:** right-click anywhere (or arm the factory button
-  in the zoom column) → click the spot → name → "Create" or "Create
-  & plan" drops a pin at the cursor (and optionally opens the plan
-  designer). Sketch the whole playthrough's factories first, plan
-  each one later. Placement lives on the canvas only — the old
-  header-level "New factory" button is gone.
+- **Route transport:** select a factory to see its incoming and outgoing
+  routes, with the other factory, item, rate, and chosen transport. Open a
+  route from that list to choose belts, pipes, or another transport in
+  the logistics editor. The saved route sets the endpoints, item, and
+  rate. Closing the editor returns focus to the route on the map.
+- **Quick-create:** choose **Place factory** or right-click the spot,
+  then name the factory. The map selects the new pin. Drag resource
+  nodes onto it, or open **Plan** to choose a product.
 - **Placement loadout:** a pill at the top-right of the canvas shows
   the miner mark + clock new claims use and the defaults for water
   extractor groups ("Mk2 @ 150.5% · 4× @ 100%"); clicking expands
@@ -455,11 +426,14 @@ Node cards (all 250 px wide, `tabular-nums` for rates):
   rates `→` output icons + rates (per machine at 100% clock,
   wrapping for 4-input Manufacturer alts; the panel widens to
   32rem when any option has the strip). The same strip shows in
-  the factory graph's machine editor picker. Footer:
-  **Sources** (opens the sources panel) and **Export** (offers the
-  item to other factories — see exports below). Product steps get a
-  primary border + `Product` badge and edit their export slice
-  inline.
+  the factory graph's machine editor picker. **Import** opens a searchable
+  list of factories with their available export rates. Pick one to request
+  the full rate. The request reserves available production and shows any
+  shortfall on both factories. **Manage mixed sources** opens the
+  sources panel for sharing demand across sources or keeping some
+  production local. **Export** offers the item to other factories.
+  Product steps get a primary border and a **Product** badge. Edit
+  their export rate inline.
 - **Input** (`import:*`) — accent-bordered card for the item share
   that arrives from other factories. Lists each allocation
   (factory + ipm); unassigned demand shows the amber **Unsourced**
@@ -566,7 +540,7 @@ the full SAM/converter chain, so the gate is live).
 Edges carry the item name + ipm as their label; items with several
 producers emit a proportional edge from each (local lines, imports,
 byproduct flows alike). A byproduct feeding back into the chain is a
-**reuse** line: amber stroke and a "(reuse)" label suffix, because
+**reuse** line: an amber outline around the material stroke and a "(reuse)" label suffix, because
 piping those wrong is exactly how a line stalls — they must not read
 like ordinary flows. Node
 drags persist to `factory_plan_layout` (sparse; missing row = dagre
@@ -642,8 +616,7 @@ way to redesign a factory by accident.
 The header edits the factory in place: click the name to rename,
 the icon to open the icon picker, the trash to delete (the
 confirmation lists factories that currently draw inputs from this
-one). New factories place-first on the map (canvas arm button or
-right-click → click the spot → name → straight into the designer).
+one).
 
 **Anywhere the player types a map position, they type the coordinates
 the app already shows them.** Positions are stored in Unreal `cm`, and
@@ -655,15 +628,13 @@ holds comes off a map pin, and there's no path from that to a cm value
 without doing arithmetic in your head. Direction lives in the compass select and only
 there, so a stray minus sign can't silently mirror a factory across the
 map.
-An empty plan — first run, or after clearing every product — shows
-a centered modal: large title, icon preview that fills in as you
-pick, the tier-grouped product `FilterSelect`, a big rate field,
-primary **OK**, and a red **Cancel & delete this factory** (worded
-"Delete this factory" once the factory has history). The first
-product stamps the factory icon when none is set. Destructive
-buttons use the Button `danger`/`danger-solid` variants — never
-`text-danger` layered onto ghost, which loses the stylesheet-order
-coin-toss against the variant's own text colour.
+An empty plan opens a searchable, tier-grouped product picker.
+Selecting a product builds the graph at one machine’s output. Edit
+the rate in the product chip above the graph. **Skip for now** keeps
+the factory empty, which is useful for factories that only generate
+power. Incoming export requests appear in the picker so a new supplier
+knows what to produce. The first product sets the factory icon when it
+has none.
 
 The legacy "Build to target" panel, the stage-list preview, and the
 cross-factory Planner wizard are retired; manual "Add machine"
@@ -736,6 +707,12 @@ the whole-playthrough sweep on mount. Presentation rules:
   editing anywhere. Pairs with the planner rule that recipe pickers
   offer every tier-reachable alt, suffixing uncollected ones with
   "· not collected".
+- For solid belt exports, validate local demand and all outbound
+  requests together. A proven split lists the belt mark, splitter
+  stages and how to merge the lanes, including any feedback loop.
+  Production shortages show the missing rate. If the search cannot
+  prove a single-trunk layout at the current tier, show a warning
+  and suggest a higher production rate when it yields a valid split.
 
 ## Launch, app icon & window
 
@@ -747,16 +724,7 @@ the whole-playthrough sweep on mount. Presentation rules:
   and run `bun run tauri icon app-icon.png` to regenerate
   `src-tauri/icons` (the ios/android outputs are deleted — no
   mobile targets).
-- **Splash:** `index.html` ships a static splash (the Hexgauge mark
-  + "Loading" with cycling dots) so launch never flashes white in
-  dark mode. Theme comes from the stored `specs.theme-mode`,
-  mirrored onto `<html>` by `public/splash.js` before first paint,
-  with `prefers-color-scheme` as the fallback. The script is a
-  separate file because the production CSP is `script-src 'self'`
-  — inline scripts never run there. The window itself paints
-  `#1a1a1a` (`backgroundColor` in `tauri.conf.json`) before the
-  webview loads, and `main.tsx` fades the splash out once React
-  mounts.
+- **Splash:** The static Hexgauge splash and Tauri window share the app's dark workspace surface. The operating system colour preference does not change route colours or the workspace.
 - **Window state:** `tauri-plugin-window-state` restores size,
   position and maximized/fullscreen across launches. Minimized is
   never recorded as a state, so closing a minimized window restores
@@ -766,12 +734,7 @@ the whole-playthrough sweep on mount. Presentation rules:
 
 - Every text/background pair WCAG AA verified before committing a token change.
   A spot-check helper script lives at `scripts/check-contrast.ts` _(planned)_.
-- **Text on a coloured fill picks its colour per token, never `text-white`
-  by default.** `primary` and `success` invert between modes (dark on light
-  mode, bright on dark mode), so text on those fills must be `text-bg`, which
-  inverts with them — white on dark-mode `success` (`#4ADE80`) is about 1.7:1.
-  `accent` is a dark blue in *both* modes, so it keeps `text-white`. A single
-  token across every fill always fails one of them.
+- Pair coloured fills with a verified foreground. Route colours have a minimum 4.5:1 contrast against the dark planning surfaces. Material names, quantitative labels and textures accompany colour. Pipes have distinct edges and reuse has an outline and a text label.
 - Focus is never left on `document.body`. A floating card takes focus on open
   and returns it to the control that opened it on close; anything that
   remounts mid-interaction keeps its controls outside the remounting subtree.
@@ -782,8 +745,42 @@ the whole-playthrough sweep on mount. Presentation rules:
 - Never colour-only signalling. Every red gets an icon. Every dashed edge gets
   a tooltip. Every status badge has both colour + icon + label.
 
+## Planning workspace
+
+Home uses the world map as context and puts the Map and Space Elevator actions beside the current playthrough. The sidebar groups places by workspace, infrastructure and progress. The active destination uses the primary tint with a foreground label. Map filters and layer toggles sit behind a disclosure with an active-filter count, giving the map room when filters are closed.
+
+Production nodes show the current recipe as a disclosure. Opening it reveals the searchable picker at that node. Escape or a selection closes the picker and returns focus to its trigger.
+
+The Space Elevator puts the next phase first and shows how many parts have free production. Once every part is available, it estimates the time from zero stock from the slowest required part at the displayed free rates. Delivering parts and launching the project still happen in the game.
+
+The floor and flow canvases share light architectural grid paper. Equipment silhouettes sit inside their measured envelopes. Belts show their physical lanes, carrier marks and direction; selected materials have a lane count and peak rate. Bank labels describe rows instead of repeating type labels over machines. Drag on empty grid to select a group, then drag any selected machine to move it. Shift-click edits the selection, and arrow keys move it on the metre grid. Routes recompute once after the move. Manifold is the default when machine banks can share capacity-checked trunks. Balanced is an explicit alternative. A factory design tier controls available carriers, while the floor marks planned machines and recipes above that tier. Conveyor-balancer presets have placeable envelopes, wiring and terminals to connect manually. Compact auto-placement uses a 12 m column pitch and a 20 m clear transfer aisle for starter iron banks; larger footprints widen the pitch. The 8 m scale bar shares units with the building outlines. Roomy spacing is available when the build needs access.
+
 ## Reference screenshots
 
-Light + dark reference screenshots at 1280×800 live under `docs/screens/`
-_(added in the branding pass, Phase 11 of the build plan)_. Run them past your
-eyes whenever you change anything visual.
+Historical 1280 × 800 captures live under `docs/screens/`. Verify current visual changes against live workspace evidence.
+
+## Material palette
+
+`src/shared/theme/material-colors.json` maps bundled game item IDs to icon accents and readable route ink. Both the floor and Flow use that ink and share the factory's material textures. Texture assignments give each item a distinct pattern while space is available and prioritise materials feeding the same machine when patterns repeat. The floor legend pairs each name with the item icon and a patterned route sample. Route names and isolation remain available in large factories. The palette is editable independently of the routing engine.
+
+## Factory floor
+
+Flow stays the schematic for products, recipes and sources. Factory floor is a separate, saved, metre-based layout on an 8 × 8 m foundation grid. It expands recipe banks into individual building envelopes. Finished products start at the top and raw inputs enter from the bottom. Existing placements stay where the player saved them. A factory placed on the world map supplies the snapped grid origin. Machines can move between levels and within each level without changing the recipe plan.
+
+Standard envelopes use published machine dimensions. Route anchors require mapped ports or the sides declared by a blueprint. A blueprint uses evenly spaced connections on the sides it declares. Floor spacing, lift positions and bus waypoints persist with the layout. Show the chosen mark and capacity on routed segments and list unresolved routing separately. Routing checks describe steady-state paths with known geometry. Pipe head lift and real building clearance still need checking in game.
+
+A manifold group owns its machines, metre spacing, and the side where its input and output trunks meet the aisle. Both default to the west. Drag the group label to move the row as a unit, or drag a machine away to create a group with the same settings. Nearby compatible rows show a snap target before release. Group edits keep the floor camera in place. Hold Space and drag to pan at any zoom. Fit restores the overview. Modified-wheel zoom holds the world point beneath the cursor, even when the scrollbar reaches an edge.
+
+Floor tools show the next click action and mark valid and blocked placement points on the canvas. Select & move shows controls for the selected equipment. Conveyor lift, Bus point and Belt balancer show their own setup fields and offer coordinate entry. Done or Escape restores Select & move.
+
+Parallel lanes of the same material remain separate through their floor boundary. Raw feeds start side by side at the bottom and run north to their branches. Finished belts leave the top side by side at their individual rates. A three-belt corridor uses the 1 m, 4 m and 7 m positions inside one foundation before the belts branch. Between rows, the collector returns to the chosen side to feed the next manifold. When a shared corridor is blocked, routing checks identify the lanes that need separate approaches.
+
+The foundation grid measures the buildable area. The scale occupies one grid cell, and the canvas shows the minimum rectangle of foundations that contains the floor plan. Generated rows sit within whole-foundation strips with space for transport aisles. Whole-metre moves let a player position equipment between foundation centres.
+
+Independent manifold feeds enter from the group's inlet side. A top-up uses a side socket after a downstream tap has left enough capacity to accept the entire feeder. Longer top-up feeds use the service aisle beside intermediate machine banks. A lift can carry a belt across an occupied aisle at a verified elevation. The drawing orders tracks and devices by height and labels the lift's endpoints. When the geometry cannot fit, the material stays in routing checks.
+
+Multi-bank transfers use the foundation grid to separate their service lanes. A through strip has one centered belt, two symmetric belts, or three belts at its left, center and right positions. Further belts use the next 8 m strip. The route keeps the actual device and machine sockets for the local leads. Different elevations may cross at a right angle, while parallel belts need distinct paths in the plan. A blocked configured corridor is reported before a belt is drawn through the other side.
+
+Floor annotations sit above the drawing and use collision-free space beside the machines, belts and devices. Row badges keep the usual drag action. Routes use high-contrast chevrons oriented from the source to the destination. Dense views show representative material badges and preserve the full labels in route details.
+
+Machine footprints use the bundled building icons, with the building type and product in the row badge and tooltip. The lift key matches the shaft marker used on the floor. Automatic lifts show their two elevations on hover.

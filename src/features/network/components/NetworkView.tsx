@@ -19,7 +19,7 @@ import { useLogisticsLinks } from "@/features/logistics/hooks/useLogistics";
 import { useItems } from "@/features/library/hooks/useLibrary";
 import { useCurrentPlaythrough } from "@/features/playthrough/hooks/usePlaythroughs";
 import { Card } from "@/shared/ui/Card";
-import { useThemeMode } from "@/shared/theme/useThemeMode";
+import { MATERIAL_CANVAS } from "@/shared/theme/materialPalette";
 
 import { buildNetworkEdges, type NetworkEdgeData } from "../edgeStyle";
 import { layoutFactoryGrid } from "../layout";
@@ -41,13 +41,6 @@ export function NetworkView() {
   const factories = useFactoryList();
   const logistics = useLogisticsLinks();
   const items = useItems();
-  // xyflow defaults to colorMode="light", which adds a `light` class to
-  // the canvas — and brand.css scopes every --color-* token under
-  // .light/.dark, so the factory cards flipped to light-mode colours
-  // inside a dark app (#61/#72) even though FactoryNode itself only
-  // ever used theme-aware classes. Same fix as PlanGraphCanvas.
-  const { mode } = useThemeMode();
-
   const itemLookup = useMemo(() => {
     const m = new Map<string, { name: string; isFluid: boolean }>();
     (items.data ?? []).forEach((i) => m.set(i.id, { name: i.name, isFluid: i.isFluid }));
@@ -128,7 +121,8 @@ export function NetworkView() {
           edges={edges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
-          colorMode={mode}
+          colorMode="dark"
+          style={{ background: MATERIAL_CANVAS }}
           fitView
           proOptions={{ hideAttribution: true }}
         >

@@ -93,6 +93,15 @@ pub struct CreateFactoryInput {
     pub color: Option<String>,
     #[serde(default)]
     pub icon_id: Option<String>,
+    #[serde(default)]
+    pub position: Option<FactoryPosition>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryPosition {
+    pub world_x: f64,
+    pub world_y: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]

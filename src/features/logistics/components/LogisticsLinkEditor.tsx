@@ -23,8 +23,17 @@ import { TransportPlanPicker, serialisePlan } from "./TransportPlanPicker";
 interface LogisticsLinkEditorProps {
   /** When set, the modal opens in edit mode against this link. */
   link?: LogisticsLink;
+  /** The production route owns its rate. Only transport details are editable here. */
+  transportOnly?: boolean;
   onClose: () => void;
   onSaved?: (link: LogisticsLink) => void;
+}
+
+function errorMessage(error: unknown): string | null {
+  if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") {
+    return error.message;
+  }
+  return typeof error === "string" ? error : null;
 }
 
 /**
@@ -38,7 +47,7 @@ interface LogisticsLinkEditorProps {
  * ipm or distance changes. The selected plan persists as serialised
  * JSON via `transport_plan_json`, matching what the Rust side validates.
  */
-export function LogisticsLinkEditor({ link, onClose, onSaved }: LogisticsLinkEditorProps) {
+export function LogisticsLinkEditor({ link, transportOnly = false, onClose, onSaved }: LogisticsLinkEditorProps) {
   const factories = useFactoryList();
   const items = useItems();
   const createMut = useCreateLogisticsLink();
@@ -68,7 +77,10 @@ export function LogisticsLinkEditor({ link, onClose, onSaved }: LogisticsLinkEdi
   const [selectedJson, setSelectedJson] = useState<string | null>(link?.transportPlanJson ?? null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  const ipm = Number(ipmText);
+  const rateIsLocked = transportOnly && !!link;
+  const ipm = rateIsLocked ? link.itemsPerMinute : Number(ipmText);
+  const submitting = createMut.isPending || updateMut.isPending;
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const distanceM = distanceText.trim() === "" ? null : Number(distanceText);
   // The Rust side stores distance as `i64` and rejects negatives, so a
   // half-typed "12.5" or "-3" should not even reach the planner — strip
@@ -90,21 +102,28 @@ export function LogisticsLinkEditor({ link, onClose, onSaved }: LogisticsLinkEdi
 
   // Uniform with every other modal in the app — Escape closes.
   useEffect(() => {
+    const opener = document.activeElement;
+    dialogRef.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement) opener.focus();
+    };
+  }, []);
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !submitting) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, submitting]);
 
   // When the planner output changes, drop a stale selection that's no
   // longer in the list — otherwise the radio shows nothing checked but
   // we'd happily submit the old JSON.
   useEffect(() => {
-    if (selectedJson && !plans.some((p) => serialisePlan(p) === selectedJson)) {
+    if (planQuery.isSuccess && selectedJson && !plans.some((p) => serialisePlan(p) === selectedJson)) {
       setSelectedJson(null);
     }
-  }, [plans, selectedJson]);
+  }, [plans, selectedJson, planQuery.isSuccess]);
 
   const factoryOptions = useMemo(
     () => (factories.data ?? []).map((f) => ({ value: f.id, label: f.name })),
@@ -199,6 +218,7 @@ export function LogisticsLinkEditor({ link, onClose, onSaved }: LogisticsLinkEdi
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (!fromFactoryId) return setValidationError("Pick a source factory.");
     if (!toFactoryId) return setValidationError("Pick a destination factory.");
     if (fromFactoryId === toFactoryId) return setValidationError("Source and destination must differ.");
@@ -208,6 +228,7 @@ export function LogisticsLinkEditor({ link, onClose, onSaved }: LogisticsLinkEdi
     if (distanceM != null && (!Number.isFinite(distanceM) || distanceM < 0))
       return setValidationError("Distance must be 0 or more (or blank).");
     if (!pickedPlan) return setValidationError("Pick a transport plan.");
+    if (pickedPlan.locked) return setValidationError("Pick a transport plan unlocked at this tier.");
     setValidationError(null);
 
     const transportKind: TransportKind = pickedPlan.kind;
@@ -219,7 +240,7 @@ export function LogisticsLinkEditor({ link, onClose, onSaved }: LogisticsLinkEdi
       updateMut.mutate(
         {
           id: link.id,
-          itemsPerMinute: ipm,
+          ...(rateIsLocked ? {} : { itemsPerMinute: ipm }),
           transportKind,
           transportPlanJson,
           distanceM: distancePayload,
@@ -254,31 +275,47 @@ export function LogisticsLinkEditor({ link, onClose, onSaved }: LogisticsLinkEdi
     }
   };
 
-  const serverError =
-    (createMut.error instanceof Error ? createMut.error.message : null) ??
-    (updateMut.error instanceof Error ? updateMut.error.message : null);
-  const planError = planQuery.error instanceof Error ? planQuery.error.message : null;
-  const submitting = createMut.isPending || updateMut.isPending;
-
+  const serverError = createMut.isError || updateMut.isError
+    ? errorMessage(createMut.error ?? updateMut.error) ?? "Couldn't save the link. Try again."
+    : null;
+  const planError = planQuery.isError ? errorMessage(planQuery.error) ?? "Couldn't compute transport plans." : null;
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="logistics-editor-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-fg/30 backdrop-blur-sm"
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-fg/30 p-4 outline-none backdrop-blur-sm"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !submitting) onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Tab") return;
+        const controls = e.currentTarget.querySelectorAll<HTMLElement>(
+          ':is(button,input,textarea,select):not([disabled]):not([tabindex="-1"])',
+        );
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (e.shiftKey && (e.target === first || e.target === e.currentTarget)) {
+          e.preventDefault();
+          last?.focus();
+        } else if (!e.shiftKey && e.target === last) {
+          e.preventDefault();
+          first?.focus();
+        }
       }}
     >
       <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-border bg-bg-raised shadow-xl">
         <div className="flex items-center justify-between border-b border-border px-6 py-4">
           <h2 id="logistics-editor-title" className="text-lg font-semibold text-fg">
-            {isEdit ? "Edit logistics link" : "New logistics link"}
+            {rateIsLocked ? "Choose route transport" : isEdit ? "Edit logistics link" : "New logistics link"}
           </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
+            disabled={submitting}
             className="rounded-md p-1 text-fg-muted hover:bg-border hover:text-fg"
           >
             <X className="h-4 w-4" />
@@ -370,11 +407,13 @@ export function LogisticsLinkEditor({ link, onClose, onSaved }: LogisticsLinkEdi
                   inputMode="decimal"
                   min={0.01}
                   step={0.01}
-                  value={ipmText}
+                  value={rateIsLocked ? String(ipm) : ipmText}
+                  readOnly={rateIsLocked}
                   onChange={(e) => setIpmText(e.target.value)}
                   className="mt-1 h-10 w-full rounded-md border border-border bg-bg px-3 text-sm text-fg outline-none focus:border-primary"
                   placeholder="e.g. 60"
                 />
+                {rateIsLocked && <span className="mt-1 block text-xs text-fg-muted">Set by the saved route.</span>}
               </label>
               <div>
                 {/* The hints below live outside this <label> on purpose —
@@ -460,7 +499,7 @@ export function LogisticsLinkEditor({ link, onClose, onSaved }: LogisticsLinkEdi
           {/* Outside the scrolling region so Save changes is always
               on screen, however many transport options the plan list grows to. */}
           <div className="flex justify-end gap-2 border-t border-border px-6 py-4">
-            <Button type="button" variant="ghost" onClick={onClose}>
+            <Button type="button" variant="ghost" onClick={onClose} disabled={submitting}>
               Cancel
             </Button>
             <Button type="submit" disabled={submitting}>

@@ -158,7 +158,7 @@ export function ResourceBudgetPanel({ variant }: ResourceBudgetPanelProps) {
               aria-pressed={assumption === a.value}
               className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] ${
                 assumption === a.value
-                  ? "bg-primary text-white"
+                  ? "bg-primary text-on-bright"
                   : "text-fg-muted hover:bg-border hover:text-fg"
               }`}
             >

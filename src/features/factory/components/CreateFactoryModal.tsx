@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { X } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/shared/ui/Button";
 import { Icon } from "@/shared/ui/Icon";
 import { IconPicker } from "@/shared/ui/IconPicker";
@@ -11,8 +10,6 @@ import {
   type EastWest,
   type NorthSouth,
 } from "@/shared/format/coords";
-import { queryKeys } from "@/shared/query/keys";
-import { factoryApi } from "../api";
 import { useCreateFactory } from "../hooks/useFactories";
 
 interface CreateFactoryModalProps {
@@ -61,7 +58,6 @@ export function CreateFactoryModal({ onClose, onCreated }: CreateFactoryModalPro
   const create = useCreateFactory();
   const buildings = useBuildings();
   const iconNames = useIconDisplayNames();
-  const queryClient = useQueryClient();
 
   // Default the suggested grid to all production building ids — those
   // are what a factory most naturally identifies with (Smelter, Refinery,
@@ -103,34 +99,12 @@ export function CreateFactoryModal({ onClose, onCreated }: CreateFactoryModalPro
         name: name.trim(),
         notes: notes.trim() || undefined,
         iconId: iconId ?? undefined,
+        position: position === "unset" ? undefined : { worldX: position.x, worldY: position.y },
       },
       {
         onSuccess: (factory) => {
-          // Every factory created here used to default to (0, 0) with no
-          // way to say otherwise, so a second factory landed stacked
-          // exactly on top of the first. Leaving both fields blank still
-          // means unplaced (unchanged from before) — this only runs when
-          // the user actually typed coordinates.
-          const placed =
-            position === "unset"
-              ? Promise.resolve()
-              : factoryApi
-                  .setPosition({ id: factory.id, worldX: position.x, worldY: position.y })
-                  .then(() => {
-                    queryClient.invalidateQueries({ queryKey: queryKeys.factory.list });
-                    queryClient.invalidateQueries({ queryKey: queryKeys.factory.detail(factory.id) });
-                  })
-                  .catch((err: unknown) => {
-                    // The factory itself was created — losing the position
-                    // write only leaves it unplaced until dragged on the
-                    // map, which isn't worth blocking the modal on, but it
-                    // must not vanish silently either.
-                    console.error("Couldn't set the new factory's position:", err);
-                  });
-          void placed.finally(() => {
-            onCreated?.(factory.id);
-            onClose();
-          });
+          onCreated?.(factory.id);
+          onClose();
         },
       },
     );

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { plannerApi } from "@/features/planner/api";
-import type { FactoryPlan } from "@/features/planner/types";
+import type { FactoryPlan, PlanGraph } from "@/features/planner/types";
 import { playthroughApi } from "@/features/playthrough/api";
 import { usePlanDesigner } from "./usePlanDesigner";
 
@@ -69,5 +69,79 @@ describe("usePlanDesigner — addExternalSource dedup", () => {
       (i) => i.itemId === "Desc_Rotor_C" && i.sourceFactoryId === null,
     );
     expect(rows).toHaveLength(2);
+  });
+});
+
+describe("usePlanDesigner — a factory supplies the entire input", () => {
+  const plastic = "Desc_Plastic_C";
+  const targets = [
+    { itemId: "Desc_CircuitBoard_C", ipm: 10 },
+    { itemId: "Desc_Computer_C", ipm: 2.5 },
+  ];
+
+  function cutGraph(sourceFactoryId: string | null): PlanGraph {
+    return {
+      nodes: [{
+        kind: "import",
+        nodeKey: `import:${plastic}`,
+        itemId: plastic,
+        itemName: "Plastic",
+        ipm: 120,
+        allocations: sourceFactoryId ? [{ sourceFactoryId, resolvedIpm: 120 }] : [],
+        unassignedIpm: sourceFactoryId ? 0 : 120,
+      }],
+      edges: [],
+      totalMachines: 0,
+      totalPowerMw: 0,
+      extractorCount: 0,
+      extractorPowerMw: 0,
+      rawDemand: {},
+      warnings: [],
+      samForced: false,
+      uncollectedAlts: [],
+      existingProducers: [],
+    };
+  }
+
+  beforeEach(() => {
+    vi.mocked(plannerApi.getPlan).mockResolvedValue({
+      ...emptyPlan("fac-dest"),
+      targets,
+      imports: [{ id: "old", itemId: plastic, sourceFactoryId: "oil", ipmCap: 1.7 }],
+    });
+  });
+
+  it("reselects the same supplier and replaces a 1.7/min Plastic request with the full 120/min", async () => {
+    const compute = vi.spyOn(plannerApi, "computePlan").mockResolvedValue({ kind: "ok", graph: cutGraph(null) });
+    const save = vi.spyOn(plannerApi, "savePlan").mockResolvedValue({
+      graph: cutGraph("oil"), machineIds: [], linkIds: ["plastic-link"],
+    });
+    const { result } = renderHook(() => usePlanDesigner("fac-dest", plastic), { wrapper });
+
+    await waitFor(() => expect(result.current.fullImportPreview.data).toBe(120));
+    expect(compute).toHaveBeenCalledWith(expect.objectContaining({
+      targets,
+      imports: [{ itemId: plastic, sourceFactoryId: null, ipmCap: null }],
+    }));
+    expect(save).not.toHaveBeenCalled();
+
+    await act(async () => {
+      expect(await result.current.importEntireInput("oil")).toBe(120);
+    });
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      imports: [{ itemId: plastic, sourceFactoryId: "oil", ipmCap: 120 }],
+    }));
+  });
+
+  it("does not persist an import from a preview of a changed draft", async () => {
+    vi.spyOn(plannerApi, "computePlan").mockResolvedValue({ kind: "ok", graph: cutGraph(null) });
+    const save = vi.spyOn(plannerApi, "savePlan");
+    const { result } = renderHook(() => usePlanDesigner("fac-dest", plastic), { wrapper });
+    await waitFor(() => expect(result.current.fullImportPreview.data).toBe(120));
+    const oldRequest = result.current.importEntireInput;
+
+    act(() => result.current.setTargetIpm("Desc_Computer_C", 5));
+    expect(await oldRequest("oil")).toBeNull();
+    expect(save).not.toHaveBeenCalled();
   });
 });

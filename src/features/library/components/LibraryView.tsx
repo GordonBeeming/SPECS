@@ -73,7 +73,7 @@ export function LibraryView() {
                 onClick={() => setTab(t.id)}
                 className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
                   active
-                    ? "bg-primary text-white"
+                    ? "bg-primary text-on-bright"
                     : "text-fg-muted hover:bg-border hover:text-fg"
                 }`}
               >

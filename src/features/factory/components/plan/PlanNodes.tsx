@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Handle, Position } from "@xyflow/react";
 import {
+  ChevronDown,
   CircleAlert,
   Download,
   FlaskConical,
@@ -32,12 +33,30 @@ export function planNodeHeight(node: PlanNode): number {
     case "recipe":
       return 150;
     case "import":
-      return 96 + node.allocations.length * 26 + (node.unassignedIpm > 0 ? 28 : 0);
+      return 122 + node.allocations.length * 26 + (node.unassignedIpm > 0 ? 28 : 0);
     case "raw":
-      return 76;
+      return 108;
     case "byproduct":
       return 64;
   }
+}
+
+function ChooseImportButton({ itemName, onClick, existingImport = false }: {
+  itemName: string;
+  onClick: () => void;
+  existingImport?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={existingImport ? `Choose factory for ${itemName}` : `Import ${itemName} from another factory`}
+      onClick={onClick}
+      className="nodrag flex items-center gap-1 rounded border border-primary/50 bg-primary/10 px-2 py-1 text-[11px] font-semibold text-primary hover:bg-primary/20"
+    >
+      <Download className="h-3 w-3" />
+      {existingImport ? "Choose factory" : "Import from factory"}
+    </button>
+  );
 }
 
 /**
@@ -103,7 +122,7 @@ export interface RecipeStepNodeProps {
    * answer. */
   importPending?: boolean;
   onSwapRecipe: (itemId: string, recipeId: string) => void;
-  onOpenSources: (itemId: string) => void;
+  onChooseImport: (itemId: string) => void;
   /** Make this item a product exporting `ipm`/min (adds the target). */
   onStartExport: (itemId: string, ipm: number) => void;
   onSetExport: (itemId: string, exportIpm: number | null) => void;
@@ -130,11 +149,17 @@ export function RecipeStepNodeCard({
   standardRecipeId,
   importPending,
   onSwapRecipe,
-  onOpenSources,
+  onChooseImport,
   onStartExport,
   onSetExport,
   onImportFromProducer,
 }: RecipeStepNodeProps) {
+  const [editingRecipe, setEditingRecipe] = useState(false);
+  const recipeButton = useRef<HTMLButtonElement>(null);
+  const closeRecipe = () => {
+    setEditingRecipe(false);
+    recipeButton.current?.focus();
+  };
   // "Free" only earns its own line when it actually differs from gross
   // production — for a leaf product with no internal consumer they're
   // the same number, and repeating it twice is noise, not information.
@@ -167,7 +192,7 @@ export function RecipeStepNodeCard({
             </span>
           )}
           {node.isTarget && (
-            <span className="rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-white">
+            <span className="rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-on-bright">
               Product
             </span>
           )}
@@ -183,20 +208,37 @@ export function RecipeStepNodeCard({
         {hasFreeGap && <span className="text-fg-muted">, {rate(node.freeOutputIpm)} free</span>}
       </div>
 
-      {/* Every step gets the recipe picker — re-recipe any link in the
-          chain and the upstream re-derives. */}
       {recipeOptions.length > 0 && (
-        <div className="nodrag mt-2">
-          <FilterSelect
-            compact
-            ariaLabel={`Recipe for ${node.itemName}`}
-            options={recipeOptions}
-            value={node.recipeId}
-            clearable={false}
-            onChange={(next) => {
-              if (next && next !== node.recipeId) onSwapRecipe(node.itemId, next);
-            }}
-          />
+        <div className="nodrag mt-2" onKeyDown={(event) => {
+          if (editingRecipe && event.key === "Escape") closeRecipe();
+        }}>
+          <button
+            ref={recipeButton}
+            type="button"
+            aria-label={`Change recipe for ${node.itemName}`}
+            aria-expanded={editingRecipe}
+            onClick={() => setEditingRecipe((open) => !open)}
+            className="flex w-full items-center justify-between gap-2 rounded-md bg-bg px-2 py-1.5 text-left font-medium text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-primary"
+          >
+            <span className="truncate">{node.recipeName}</span>
+            <ChevronDown className={`h-3.5 w-3.5 shrink-0 ${editingRecipe ? "rotate-180" : ""}`} />
+          </button>
+          {editingRecipe && (
+            <div className="mt-1.5">
+              <FilterSelect
+                compact
+                autoFocus
+                ariaLabel={`Recipe for ${node.itemName}`}
+                options={recipeOptions}
+                value={node.recipeId}
+                clearable={false}
+                onChange={(next) => {
+                  if (next && next !== node.recipeId) onSwapRecipe(node.itemId, next);
+                  closeRecipe();
+                }}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -284,14 +326,7 @@ export function RecipeStepNodeCard({
 
       <div className="nodrag mt-2 flex items-center justify-between gap-2">
         {!node.isTarget ? (
-          <button
-            type="button"
-            onClick={() => onOpenSources(node.itemId)}
-            className="flex items-center gap-1 rounded border border-dashed border-border px-2 py-1 text-[11px] text-fg-muted hover:border-accent hover:text-fg"
-          >
-            <SlidersHorizontal className="h-3 w-3" />
-            Sources
-          </button>
+          <ChooseImportButton itemName={node.itemName} onClick={() => onChooseImport(node.itemId)} />
         ) : (
           <span />
         )}
@@ -339,7 +374,9 @@ export interface ImportNodeProps {
   factoryIcons: Map<string, string | null>;
   /** True when a local line also builds this item (mixed sourcing). */
   hasLocal: boolean;
+  shortIpm?: number;
   onOpenSources: (itemId: string) => void;
+  onChooseImport?: (itemId: string) => void;
   onAddLocal: (itemId: string) => void;
 }
 
@@ -348,7 +385,9 @@ export function ImportNodeCard({
   factoryNames,
   factoryIcons,
   hasLocal,
+  shortIpm = 0,
   onOpenSources,
+  onChooseImport,
   onAddLocal,
 }: ImportNodeProps) {
   return (
@@ -386,21 +425,37 @@ export function ImportNodeCard({
                     {factoryNames.get(a.sourceFactoryId) ?? a.sourceFactoryId}
                   </span>
                 </span>
-                <span className="tabular-nums text-fg-muted">{rate(a.resolvedIpm)}</span>
+                <span className="tabular-nums text-fg-muted">
+                  {rate(a.resolvedIpm)}{shortIpm > 0 ? " requested" : ""}
+                </span>
               </li>
             );
           })}
         </ul>
       )}
 
-      {node.unassignedIpm > 0 && (
+      {shortIpm > 0 && (
+        <div className="mt-2 flex items-center gap-1.5 rounded bg-warning/15 px-2 py-1 text-[11px] text-warning">
+          <TriangleAlert className="h-3 w-3 shrink-0" />
+          {rate(shortIpm)} still needed from suppliers
+        </div>
+      )}
+
+      {node.unassignedIpm > 0 && shortIpm === 0 && (
         <div className="mt-2 flex items-center gap-1.5 rounded bg-warning/15 px-2 py-1 text-[11px] text-warning">
           <TriangleAlert className="h-3 w-3 shrink-0" />
           Unsourced · {rate(node.unassignedIpm)} — a future factory will supply this
         </div>
       )}
 
-      <div className="nodrag mt-2 flex items-center justify-between gap-2">
+      <div className="nodrag mt-2 flex flex-wrap items-center gap-2">
+        {onChooseImport && (
+          <ChooseImportButton
+            itemName={node.itemName}
+            onClick={() => onChooseImport(node.itemId)}
+            existingImport
+          />
+        )}
         <button
           type="button"
           onClick={() => onOpenSources(node.itemId)}
@@ -425,7 +480,10 @@ export function ImportNodeCard({
 
 // ---- Raw ----
 
-export function RawInputNodeCard({ node }: { node: Extract<PlanNode, { kind: "raw" }> }) {
+export function RawInputNodeCard({ node, onChooseImport }: {
+  node: Extract<PlanNode, { kind: "raw" }>;
+  onChooseImport: (itemId: string) => void;
+}) {
   const short = node.ipm > node.claimedSupplyIpm + 1e-3;
   return (
     <div
@@ -448,6 +506,9 @@ export function RawInputNodeCard({ node }: { node: Extract<PlanNode, { kind: "ra
           {short && <CircleAlert className="h-3 w-3" />}
           {rate(node.claimedSupplyIpm)} claimed
         </span>
+      </div>
+      <div className="mt-2">
+        <ChooseImportButton itemName={node.itemName} onClick={() => onChooseImport(node.itemId)} />
       </div>
     </div>
   );

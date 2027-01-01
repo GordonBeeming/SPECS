@@ -81,11 +81,10 @@ describe("<CreateFactoryModal />", () => {
     await waitFor(() => {
       // W and N are the field defaults, so both figures come through
       // negative — the same signs the map reads back as "1.9km W".
-      expect(factoryApi.setPosition).toHaveBeenCalledWith({
-        id: "f1",
-        worldX: -190000,
-        worldY: -120000,
-      });
+      expect(factoryApi.create).toHaveBeenCalledWith(expect.objectContaining({
+        position: { worldX: -190000, worldY: -120000 },
+      }));
+      expect(factoryApi.setPosition).not.toHaveBeenCalled();
       expect(onCreated).toHaveBeenCalledWith("f1");
     });
   });
@@ -103,11 +102,9 @@ describe("<CreateFactoryModal />", () => {
     fireEvent.change(screen.getByLabelText("North or south"), { target: { value: "S" } });
     fireEvent.click(screen.getByRole("button", { name: /create/i }));
     await waitFor(() => {
-      expect(factoryApi.setPosition).toHaveBeenCalledWith({
-        id: "f1",
-        worldX: 250000,
-        worldY: 130000,
-      });
+      expect(factoryApi.create).toHaveBeenCalledWith(expect.objectContaining({
+        position: { worldX: 250000, worldY: 130000 },
+      }));
     });
   });
 

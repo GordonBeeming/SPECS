@@ -71,6 +71,7 @@ function invalidate(client: ReturnType<typeof useQueryClient>, factoryId: string
   // The factory ledger surfaces the consumed-MW figure that
   // factory_power_balance compares against — keep it in sync.
   client.invalidateQueries({ queryKey: ["factory", "detail", factoryId] });
+  client.invalidateQueries({ queryKey: queryKeys.factory.exportOffers });
 }
 
 export function useAddPowerGen(factoryId: string) {

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use tauri::State;
 use time::OffsetDateTime;
@@ -11,6 +11,7 @@ use crate::features::factory::repo as factory_repo;
 use crate::features::logistics::dto as logistics_dto;
 use crate::features::logistics::repo as logistics_repo;
 use crate::features::playthrough::state::ActivePlaythrough;
+use crate::features::power::commands::placed_generator_fuel_by_factory;
 use crate::features::resource_nodes::domain as nodes_domain;
 use crate::features::resource_nodes::repo as nodes_repo;
 use crate::shared::error::{AppError, AppResult};
@@ -219,9 +220,7 @@ fn gather_export_capacity(
     Ok(out)
 }
 
-/// Machine-side spare per (factory, item) for every item a factory's
-/// machines actually make — the ingots, sheets, rods and byproducts a
-/// plan produces on its way to what it was told to build.
+/// Spare per (factory, item) from materialized machines and bound extractors.
 ///
 /// This is the whole of the "surplus export" idea: an intermediate is
 /// already being produced, so taking some of it claims part of an
@@ -240,10 +239,8 @@ fn gather_export_capacity(
 /// taking any of it needs that factory to grow, which is a target
 /// change and still the refusal above.
 ///
-/// Read off the materialized machines rather than by re-solving each
-/// plan: plan-managed machine rows are regenerated on every save, so
-/// they're the persisted shadow of the plan graph, and this runs on
-/// every debounced compute.
+/// This runs on every debounced compute, so it reads the materialized
+/// machines and extractor claims instead of re-solving every factory.
 fn intermediate_surplus(
     db: &PlaythroughDb,
     game_data: &GameData,
@@ -256,13 +253,19 @@ fn intermediate_surplus(
     let factories = db.with(|c| factory_repo::factory_list(c).map_err(AppError::from))?;
     let claims = db.with(|c| nodes_repo::claims_all(c).map_err(AppError::from))?;
     let water_groups = db.with(|c| nodes_repo::water_groups_all(c).map_err(AppError::from))?;
-    let no_links = std::collections::HashMap::new();
+    let fuel_draws = placed_generator_fuel_by_factory(db, game_data)?;
+    let extractor_owners: HashSet<&str> = claims
+        .values()
+        .filter_map(|claim| claim.factory_id.as_deref())
+        .chain(water_groups.iter().filter_map(|group| group.factory_id.as_deref()))
+        .collect();
+    let no_links = HashMap::new();
 
     let mut out = std::collections::HashMap::new();
     for f in factories {
         let machines =
             db.with(|c| factory_repo::machines_for_factory(c, &f.id).map_err(AppError::from))?;
-        if machines.is_empty() {
+        if machines.is_empty() && !extractor_owners.contains(f.id.as_str()) {
             continue;
         }
         let ledger = crate::features::factory::commands::compose_ledger_with_supply(
@@ -274,15 +277,19 @@ fn intermediate_surplus(
             &no_links,
             tier,
         );
+        let local_fuel_draws = fuel_draws.get(&f.id);
         for flow in ledger.flows {
-            // An item the factory only *consumes* — its ore, its
-            // imported inputs — is not something it can be a source
-            // for, so those stay out. Anything its machines make is in,
-            // spare or not.
-            if flow.produced_per_minute > 0.0 {
+            let produced = flow.produced_per_minute + flow.from_nodes_per_minute;
+            if produced > 0.0 {
+                // Standalone generators don't have machine rows in the ledger.
+                // Hold their fuel and supplemental water here before offering exports.
+                let fuel = local_fuel_draws
+                    .and_then(|totals| totals.get(&flow.item_id))
+                    .copied()
+                    .unwrap_or_default();
                 out.insert(
                     (f.id.clone(), flow.item_id),
-                    spare_ipm(flow.produced_per_minute, flow.consumed_per_minute),
+                    spare_ipm(produced, flow.consumed_per_minute + fuel),
                 );
             }
         }
@@ -671,6 +678,11 @@ pub(crate) fn plan_save_impl(
                     }
                     None => {
                         let link_id = Uuid::new_v4().to_string();
+                        let transport = if game_data.item(item_id).is_some_and(|item| item.is_fluid) {
+                            logistics_dto::TransportKind::Pipe
+                        } else {
+                            logistics_dto::TransportKind::Belt
+                        };
                         logistics_repo::link_insert(
                             &tx,
                             &link_id,
@@ -678,7 +690,7 @@ pub(crate) fn plan_save_impl(
                             &input.factory_id,
                             item_id,
                             alloc.resolved_ipm,
-                            "belt",
+                            transport.as_db_str(),
                             "null", // transport_plan_json — picker refines later
                             measured_m,
                             None,
@@ -1096,6 +1108,12 @@ fn warnings_introduced(
     (new_findings, worsened)
 }
 
+#[derive(Default)]
+struct ExportRaiseOptions<'a> {
+    beneficiary_factory_id: Option<&'a str>,
+    spare_only: bool,
+}
+
 /// Raise an exporter's target for one item until it can spare
 /// `needed_ipm` — the Sources panel's answer to "this factory makes
 /// what I need and has none left". Equivalent to opening that factory,
@@ -1123,7 +1141,7 @@ fn raise_export_target_impl(
     factory_id: &str,
     item_id: &str,
     needed_ipm: f32,
-    beneficiary_factory_id: Option<&str>,
+    options: ExportRaiseOptions<'_>,
     now: &str,
 ) -> AppResult<super::dto::RaiseExportTargetResult> {
     if !needed_ipm.is_finite() || needed_ipm <= 0.0 {
@@ -1151,7 +1169,7 @@ fn raise_export_target_impl(
     // An export slice larger than the production rate is a wish, not
     // capacity — the same clamp the picker's figure is built on.
     let offered = previous_export_ipm.min(previous_target_ipm);
-    let drawn = drawn_export_ipm(db, factory_id, item_id, beneficiary_factory_id)?;
+    let drawn = drawn_export_ipm(db, factory_id, item_id, options.beneficiary_factory_id)?;
     let spare = (offered - drawn).max(0.0);
     let delta = needed_ipm - spare;
 
@@ -1186,7 +1204,17 @@ fn raise_export_target_impl(
     // everyone else's current draw" always meant; `.max(offered)` keeps
     // the no-decrease guarantee explicit rather than relying on the
     // early return above to make it true.
-    let new_offered = (drawn + needed_ipm).max(offered);
+    let requested_offer = drawn + needed_ipm;
+    let new_offered = if options.spare_only {
+        // Other consumers may have reserved some of the spare after the picker opened.
+        // Authorize the current surplus without silently adding production.
+        requested_offer.min(previous_target_ipm)
+    } else {
+        requested_offer.max(offered)
+    };
+    if new_offered - offered <= RAISE_EPSILON_IPM {
+        return Ok(result);
+    }
     // Neither figure ever goes down: production only rises if the offer
     // outgrows it, and a declared export wish above production survives
     // untouched.
@@ -1263,6 +1291,7 @@ pub fn factory_plan_raise_export_target(
     item_id: String,
     needed_ipm: f32,
     beneficiary_factory_id: Option<String>,
+    spare_only: Option<bool>,
 ) -> AppResult<super::dto::RaiseExportTargetResult> {
     let db = require_active(&active)?;
     raise_export_target_impl(
@@ -1271,7 +1300,10 @@ pub fn factory_plan_raise_export_target(
         &factory_id,
         &item_id,
         needed_ipm,
-        beneficiary_factory_id.as_deref(),
+        ExportRaiseOptions {
+            beneficiary_factory_id: beneficiary_factory_id.as_deref(),
+            spare_only: spare_only.unwrap_or_default(),
+        },
         &now_iso(),
     )
 }
@@ -2233,6 +2265,75 @@ mod tests {
     }
 
     #[test]
+    fn a_mine_only_factory_exports_coal_after_local_fuel_and_peer_reservations() {
+        use crate::features::power::repo as power_repo;
+        use crate::shared::gamedata::types::NodePurity;
+
+        let db = Arc::new(open_test_db());
+        let gd = GameData::from_bundled().unwrap();
+        let coal = "Desc_Coal_C";
+        let steel = "Desc_SteelIngot_C";
+        insert_test_factory(&db, "mine", "Coal Mine");
+        insert_test_factory(&db, "north", "North Steel");
+        insert_test_factory(&db, "south", "South Steel");
+        let node = gd
+            .nodes()
+            .iter()
+            .find(|node| node.resource_item_id == coal && node.purity == NodePurity::Normal)
+            .expect("bundled data includes a normal coal node");
+        db.with(|conn| {
+            crate::features::playthrough::repo::progress_set_tier(conn, 4)?;
+            nodes_repo::claim_upsert(
+                conn, &node.id, Some("Build_MinerMk1_C"), 100.0, Some("mine"), None, NOW,
+            )?;
+            power_repo::power_gen_insert(
+                conn, "generator", "mine", "Build_GeneratorCoal_C", coal, 1, 100.0, None, NOW,
+            )
+        })
+        .unwrap();
+
+        let offer = export_offers_impl(&db, &gd)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.factory_id == "mine")
+            .unwrap()
+            .products
+            .into_iter()
+            .find(|entry| entry.item_id == coal)
+            .unwrap();
+        assert_eq!(offer.export_ipm, 45.0, "60 mined minus 15 consumed on site");
+        assert!(!offer.has_target);
+
+        let steelworks = |factory, ipm| {
+            let mut input = save_input(
+                factory,
+                vec![PlanTargetSpec { item_id: steel.into(), ipm, export_ipm: None }],
+                vec![PlanImportSpec {
+                    item_id: coal.into(),
+                    source_factory_id: Some("mine".into()),
+                    ipm_cap: None,
+                }],
+            );
+            input.recipe_overrides.insert(steel.into(), "Recipe_IngotSteel_C".into());
+            input
+        };
+        plan_save_impl(&db, &gd, steelworks("north", 35.0), NOW).unwrap();
+        let south = plan_save_impl(&db, &gd, steelworks("south", 20.0), NOW).unwrap();
+        assert!(south.graph.warnings.iter().any(|warning| matches!(
+            warning,
+            crate::features::planner::dto::PlanWarning::ImportShort { item_id, gap_ipm, .. }
+                if item_id == coal && (*gap_ipm - 10.0).abs() < FLOW_EPS_IPM
+        )));
+        let link = db
+            .with(|conn| logistics_repo::link_get(conn, &south.link_ids[0]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(link.items_per_minute, 10.0);
+        let repeated = plan_save_impl(&db, &gd, steelworks("south", 20.0), NOW).unwrap();
+        assert_eq!(repeated.link_ids, south.link_ids, "a resave retains its own reservation");
+    }
+
+    #[test]
     fn plan_graph_total_power_includes_bound_extractor_draw() {
         // Same tier-0 shape the Power view and Validate see: a Smelter
         // at 50% clock (Iron Ingot direct from raw ore, no upstream
@@ -2630,6 +2731,84 @@ mod tests {
         assert_eq!(fresh.notes, None);
     }
 
+    #[test]
+    fn a_new_fluid_import_starts_as_a_pipe_link() {
+        let db = Arc::new(open_test_db());
+        let gd = GameData::from_bundled().unwrap();
+        insert_test_factory(&db, "fac-plastic", "Plastic plant");
+        insert_test_factory(&db, "fac-oil", "Oil field");
+        db.with(|c| crate::features::playthrough::repo::progress_set_tier(c, 5))
+            .unwrap();
+        let mut input = save_input(
+            "fac-plastic",
+            vec![PlanTargetSpec {
+                item_id: "Desc_Plastic_C".into(),
+                ipm: 20.0,
+                export_ipm: None,
+            }],
+            vec![PlanImportSpec {
+                item_id: "Desc_LiquidOil_C".into(),
+                source_factory_id: Some("fac-oil".into()),
+                ipm_cap: Some(30.0),
+            }],
+        );
+        input.recipe_overrides.insert("Desc_Plastic_C".into(), "Recipe_Plastic_C".into());
+
+        let saved = plan_save_impl(&db, &gd, input, NOW).unwrap();
+        assert_eq!(saved.link_ids.len(), 1);
+        let link = db
+            .with(|c| logistics_repo::link_get(c, &saved.link_ids[0]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(link.transport_kind, "pipe");
+        assert_eq!(link.transport_plan_json, "null");
+    }
+
+    #[test]
+    fn control_units_keep_the_frame_request_while_the_supplier_catches_up() {
+        let db = Arc::new(open_test_db());
+        let gd = GameData::from_bundled().unwrap();
+        let frame = "Desc_ModularFrameHeavy_C";
+        let control_unit = "Desc_SpaceElevatorPart_5_C";
+        insert_test_factory(&db, "controls", "Controls Works");
+        insert_test_factory(&db, "frames", "Frame Works");
+        db.with(|c| crate::features::playthrough::repo::progress_set_tier(c, 6))
+            .unwrap();
+
+        let mut input = save_input(
+            "controls",
+            vec![PlanTargetSpec { item_id: control_unit.into(), ipm: 5.0, export_ipm: None }],
+            vec![PlanImportSpec {
+                item_id: frame.into(),
+                source_factory_id: Some("frames".into()),
+                ipm_cap: Some(5.0),
+            }],
+        );
+        input.recipe_overrides.insert(control_unit.into(), "Recipe_SpaceElevatorPart_5_C".into());
+        let first = plan_save_impl(&db, &gd, input.clone(), NOW).unwrap();
+        assert_eq!(first.link_ids.len(), 1);
+        let link = db.with(|c| logistics_repo::link_get(c, &first.link_ids[0])).unwrap().unwrap();
+        assert_eq!(link.items_per_minute, 5.0);
+        assert_eq!(link.from_factory_id, "frames");
+
+        let frame_shortage = |graph: &super::super::dto::PlanGraph| {
+            graph.warnings.iter().find_map(|warning| match warning {
+                super::super::dto::PlanWarning::ImportShort { item_id, gap_ipm, .. }
+                    if item_id == frame => Some(*gap_ipm),
+                _ => None,
+            })
+        };
+        assert_eq!(frame_shortage(&first.graph), Some(5.0));
+        for (ipm, gap) in [(2.0, Some(3.0)), (5.0, None)] {
+            plan_save_impl(&db, &gd, save_input("frames", vec![PlanTargetSpec {
+                item_id: frame.into(), ipm, export_ipm: Some(ipm),
+            }], vec![]), NOW).unwrap();
+            let saved = plan_save_impl(&db, &gd, input.clone(), NOW).unwrap();
+            assert_eq!(frame_shortage(&saved.graph), gap);
+            assert_eq!(saved.link_ids, first.link_ids);
+        }
+    }
+
     /// Two rows can name the same supplier and item, so the pool holds
     /// one entry per link rather than one per route, and pairs them off
     /// in the order the rows are stored. Claiming by route alone would
@@ -2852,7 +3031,7 @@ mod tests {
         );
 
         let raised =
-            raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 60.0, None, NOW).unwrap();
+            raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 60.0, ExportRaiseOptions::default(), NOW).unwrap();
         assert!((raised.previous_export_ipm - 120.0).abs() < 1e-3);
         assert!((raised.new_export_ipm - 180.0).abs() < 1e-3, "offer must grow by the shortfall");
         assert!(
@@ -2869,6 +3048,42 @@ mod tests {
     }
 
     #[test]
+    fn reserve_spare_only_opens_partial_supply_without_growing_the_producer() {
+        let db = Arc::new(open_test_db());
+        let gd = GameData::from_bundled().unwrap();
+        insert_test_factory(&db, "fac-wire", "Wire farm");
+        plan_save_impl(
+            &db,
+            &gd,
+            save_input(
+                "fac-wire",
+                vec![PlanTargetSpec {
+                    item_id: "Desc_Wire_C".into(),
+                    ipm: 2.0,
+                    export_ipm: None,
+                }],
+                vec![],
+            ),
+            NOW,
+        )
+        .unwrap();
+
+        let result = raise_export_target_impl(
+            &db,
+            &gd,
+            "fac-wire",
+            "Desc_Wire_C",
+            5.0,
+            ExportRaiseOptions { beneficiary_factory_id: None, spare_only: true },
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(result.new_target_ipm, 2.0);
+        assert_eq!(result.new_export_ipm, 2.0);
+        assert_eq!(result.remaining_ipm, 2.0);
+    }
+
+    #[test]
     fn raise_export_target_takes_a_wanted_spare_not_a_delta() {
         // The panel can be looking at a stale offer, and a double click
         // is one gesture away — asking for "60 spare" twice must leave
@@ -2878,7 +3093,7 @@ mod tests {
         insert_test_factory(&db, "fac-wire", "Wire farm");
         plan_wire_exports(&db, &gd, "fac-wire"); // 150 made, 150 offered, none drawn
 
-        let first = raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 60.0, None, NOW).unwrap();
+        let first = raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 60.0, ExportRaiseOptions::default(), NOW).unwrap();
         assert!(
             (first.new_target_ipm - 150.0).abs() < 1e-3,
             "150 spare already covers 60 — nothing to raise"
@@ -2886,10 +3101,10 @@ mod tests {
         assert!(first.introduced_warnings.is_empty(), "a no-op can't have cost anything");
 
         let second =
-            raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 200.0, None, NOW).unwrap();
+            raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 200.0, ExportRaiseOptions::default(), NOW).unwrap();
         assert!((second.new_target_ipm - 200.0).abs() < 1e-3);
         let third =
-            raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 200.0, None, NOW).unwrap();
+            raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 200.0, ExportRaiseOptions::default(), NOW).unwrap();
         assert!(
             (third.new_target_ipm - 200.0).abs() < 1e-3,
             "the second ask for the same spare must not stack on the first"
@@ -2960,7 +3175,7 @@ mod tests {
         );
 
         let raised =
-            raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 20.0, None, NOW).unwrap();
+            raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 20.0, ExportRaiseOptions::default(), NOW).unwrap();
         assert!(
             (raised.new_export_ipm - 140.0).abs() < 1e-3,
             "120 already drawn + 20 wanted = 140; got {}",
@@ -3018,7 +3233,7 @@ mod tests {
 
         // 300 wire/min needs 150 ingot/min; the smelter only offers 100.
         let raised =
-            raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 300.0, None, NOW).unwrap();
+            raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 300.0, ExportRaiseOptions::default(), NOW).unwrap();
         assert!((raised.new_target_ipm - 300.0).abs() < 1e-3);
         let short = raised
             .introduced_warnings
@@ -3083,7 +3298,7 @@ mod tests {
         // And taking it costs the exporter nothing: the machines are
         // already there, so only the slice moves.
         let raised =
-            raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 60.0, None, NOW).unwrap();
+            raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Wire_C", 60.0, ExportRaiseOptions::default(), NOW).unwrap();
         assert!(
             (raised.new_target_ipm - 60.0).abs() < 1e-3,
             "production already covered it — nothing to build"
@@ -3153,7 +3368,7 @@ mod tests {
             "fac-wire",
             "Desc_Wire_C",
             180.0,
-            Some("fac-cables"),
+            ExportRaiseOptions { beneficiary_factory_id: Some("fac-cables"), spare_only: false },
             NOW,
         )
         .unwrap();
@@ -3180,7 +3395,7 @@ mod tests {
         insert_test_factory(&db, "fac-wire", "Wire farm");
         plan_wire_exports(&db, &gd, "fac-wire");
 
-        let err = raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Cable_C", 10.0, None, NOW)
+        let err = raise_export_target_impl(&db, &gd, "fac-wire", "Desc_Cable_C", 10.0, ExportRaiseOptions::default(), NOW)
             .unwrap_err();
         let AppError::Invalid(message) = err else {
             panic!("expected an Invalid error naming the factory and the product");
@@ -3570,7 +3785,7 @@ mod tests {
             "fac-mixed",
             "Desc_IronRod_C",
             20.0,
-            Some("fac-asker"),
+            ExportRaiseOptions { beneficiary_factory_id: Some("fac-asker"), spare_only: false },
             NOW,
         )
         .unwrap_err();
@@ -3942,7 +4157,7 @@ mod tests {
             "fac-wire",
             "Desc_Wire_C",
             90.0,
-            Some("fac-cables"),
+            ExportRaiseOptions { beneficiary_factory_id: Some("fac-cables"), spare_only: false },
             NOW,
         )
         .unwrap();

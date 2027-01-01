@@ -92,6 +92,19 @@ describe("deriveSourceRowMetrics", () => {
   });
 
   describe("inside capOverSupply", () => {
+    it("discounts the destination's own saved draw while preserving other requests", () => {
+      const metrics = deriveSourceRowMetrics({
+        sourceId: "f-exporter",
+        ipmCap: 5,
+        resolvedBySource: new Map([["f-exporter", 5]]),
+        product: product({ producedIpm: 8, exportIpm: 8, drawnIpm: 8, remainingIpm: 0, spareIpm: 0 }),
+        unassignedIpm: 0,
+        savedRequestIpm: 5,
+      });
+      expect(metrics.remainingFromOffer).toBe(5);
+      expect(metrics.shortHere).toBe(false);
+    });
+
     // The solver "assigns" a raised-past-supply cap in full even
     // though the exporter can't actually deliver it — these fixtures
     // match the SourcesPanel "raised cap the exporter can't actually

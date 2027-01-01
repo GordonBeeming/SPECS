@@ -1,0 +1,674 @@
+{
+  "BP_ItemDescriptorPortableMiner_C": {
+    "swatch": "#413e3b",
+    "ink": "#8e8a87"
+  },
+  "Desc_AlienDNACapsule_C": {
+    "swatch": "#a3a3ab",
+    "ink": "#a3a3ab"
+  },
+  "Desc_AlienPowerFuel_C": {
+    "swatch": "#746d7a",
+    "ink": "#8f8895"
+  },
+  "Desc_AlienProtein_C": {
+    "swatch": "#573a5f",
+    "ink": "#8f8991"
+  },
+  "Desc_AluminaSolution_C": {
+    "swatch": "#dcd9d9",
+    "ink": "#dcd9d9"
+  },
+  "Desc_AluminumCasing_C": {
+    "swatch": "#a3a3a8",
+    "ink": "#a3a3a8"
+  },
+  "Desc_AluminumIngot_C": {
+    "swatch": "#a9a9a9",
+    "ink": "#a9a9a9"
+  },
+  "Desc_AluminumPlateReinforced_C": {
+    "swatch": "#767976",
+    "ink": "#898c89"
+  },
+  "Desc_AluminumPlate_C": {
+    "swatch": "#a7adb2",
+    "ink": "#a7adb2"
+  },
+  "Desc_AluminumScrap_C": {
+    "swatch": "#3d3d3e",
+    "ink": "#8b8b8c"
+  },
+  "Desc_Battery_C": {
+    "swatch": "#a8abb8",
+    "ink": "#a8abb8"
+  },
+  "Desc_Biofuel_C": {
+    "swatch": "#a29697",
+    "ink": "#a29697"
+  },
+  "Desc_Cable_C": {
+    "swatch": "#38393b",
+    "ink": "#898b8d"
+  },
+  "Desc_CandyCane_C": {
+    "swatch": "#fffefe",
+    "ink": "#fffefe"
+  },
+  "Desc_CartridgeChaos_C": {
+    "swatch": "#c2383e",
+    "ink": "#8b8b8b"
+  },
+  "Desc_CartridgeSmartProjectile_C": {
+    "swatch": "#36383b",
+    "ink": "#898b8f"
+  },
+  "Desc_CartridgeStandard_C": {
+    "swatch": "#d9823d",
+    "ink": "#d9823d"
+  },
+  "Desc_Cement_C": {
+    "swatch": "#857661",
+    "ink": "#988973"
+  },
+  "Desc_CircuitBoardHighSpeed_C": {
+    "swatch": "#373b3a",
+    "ink": "#878c8b"
+  },
+  "Desc_CircuitBoard_C": {
+    "swatch": "#3e4242",
+    "ink": "#888b8b"
+  },
+  "Desc_Coal_C": {
+    "swatch": "#12151d",
+    "ink": "#878b96"
+  },
+  "Desc_CompactedCoal_C": {
+    "swatch": "#353842",
+    "ink": "#888b94"
+  },
+  "Desc_ComputerSuper_C": {
+    "swatch": "#171717",
+    "ink": "#8c8c8c"
+  },
+  "Desc_Computer_C": {
+    "swatch": "#946438",
+    "ink": "#938980"
+  },
+  "Desc_CoolingSystem_C": {
+    "swatch": "#dd9a63",
+    "ink": "#dd9a63"
+  },
+  "Desc_CopperDust_C": {
+    "swatch": "#845f64",
+    "ink": "#968788"
+  },
+  "Desc_CopperIngot_C": {
+    "swatch": "#8c6252",
+    "ink": "#a38478"
+  },
+  "Desc_CopperSheet_C": {
+    "swatch": "#8e6555",
+    "ink": "#9d867c"
+  },
+  "Desc_CrystalOscillator_C": {
+    "swatch": "#969096",
+    "ink": "#969096"
+  },
+  "Desc_CrystalShard_C": {
+    "swatch": "#dc8d45",
+    "ink": "#dc8d45"
+  },
+  "Desc_Crystal_C": {
+    "swatch": "#7cb4cd",
+    "ink": "#7cb4cd"
+  },
+  "Desc_Crystal_mk2_C": {
+    "swatch": "#ebce80",
+    "ink": "#ebce80"
+  },
+  "Desc_Crystal_mk3_C": {
+    "swatch": "#cb80d9",
+    "ink": "#cb80d9"
+  },
+  "Desc_DarkEnergy_C": {
+    "swatch": "#f0d2ea",
+    "ink": "#f0d2ea"
+  },
+  "Desc_DarkMatter_C": {
+    "swatch": "#3a3e62",
+    "ink": "#878a99"
+  },
+  "Desc_Diamond_C": {
+    "swatch": "#e3a25f",
+    "ink": "#e3a25f"
+  },
+  "Desc_DissolvedSilica_C": {
+    "swatch": "#e7c5de",
+    "ink": "#e7c5de"
+  },
+  "Desc_ElectromagneticControlRod_C": {
+    "swatch": "#3b3e40",
+    "ink": "#888b8d"
+  },
+  "Desc_Fabric_C": {
+    "swatch": "#ada49a",
+    "ink": "#ada49a"
+  },
+  "Desc_FicsiteIngot_C": {
+    "swatch": "#b65301",
+    "ink": "#9c877c"
+  },
+  "Desc_FicsiteMesh_C": {
+    "swatch": "#f49509",
+    "ink": "#f49509"
+  },
+  "Desc_FicsoniumFuelRod_C": {
+    "swatch": "#ede241",
+    "ink": "#ede241"
+  },
+  "Desc_Ficsonium_C": {
+    "swatch": "#f3e540",
+    "ink": "#f3e540"
+  },
+  "Desc_Filter_C": {
+    "swatch": "#161211",
+    "ink": "#8f8a88"
+  },
+  "Desc_Fireworks_Projectile_01_C": {
+    "swatch": "#eabf96",
+    "ink": "#eabf96"
+  },
+  "Desc_Fireworks_Projectile_02_C": {
+    "swatch": "#ce925d",
+    "ink": "#ce925d"
+  },
+  "Desc_Fireworks_Projectile_03_C": {
+    "swatch": "#eabf95",
+    "ink": "#eabf95"
+  },
+  "Desc_FluidCanister_C": {
+    "swatch": "#6d6b72",
+    "ink": "#8c8a91"
+  },
+  "Desc_Fuel_C": {
+    "swatch": "#f4991e",
+    "ink": "#f4991e"
+  },
+  "Desc_GasTank_C": {
+    "swatch": "#9d9a9f",
+    "ink": "#9d9a9f"
+  },
+  "Desc_GenericBiomass_C": {
+    "swatch": "#7b6b42",
+    "ink": "#9a895f"
+  },
+  "Desc_Gift_C": {
+    "swatch": "#ffbd50",
+    "ink": "#ffbd50"
+  },
+  "Desc_GoldIngot_C": {
+    "swatch": "#b4a381",
+    "ink": "#b4a381"
+  },
+  "Desc_GunpowderMK2_C": {
+    "swatch": "#0f0f0f",
+    "ink": "#8d8d8d"
+  },
+  "Desc_Gunpowder_C": {
+    "swatch": "#313237",
+    "ink": "#898b90"
+  },
+  "Desc_HatcherParts_C": {
+    "swatch": "#9da5c8",
+    "ink": "#9da5c8"
+  },
+  "Desc_HazmatFilter_C": {
+    "swatch": "#151716",
+    "ink": "#898b8a"
+  },
+  "Desc_HeavyOilResidue_C": {
+    "swatch": "#8a1fb3",
+    "ink": "#96859f"
+  },
+  "Desc_HighSpeedConnector_C": {
+    "swatch": "#577b57",
+    "ink": "#6f946f"
+  },
+  "Desc_HighSpeedWire_C": {
+    "swatch": "#b5a77b",
+    "ink": "#b5a77b"
+  },
+  "Desc_HogParts_C": {
+    "swatch": "#ad96a9",
+    "ink": "#ad96a9"
+  },
+  "Desc_IonizedFuel_C": {
+    "swatch": "#fdedc3",
+    "ink": "#fdedc3"
+  },
+  "Desc_IronIngot_C": {
+    "swatch": "#9ca3a6",
+    "ink": "#9ca3a6"
+  },
+  "Desc_IronPlateReinforced_C": {
+    "swatch": "#8f99af",
+    "ink": "#8f99af"
+  },
+  "Desc_IronPlate_C": {
+    "swatch": "#b3b7bb",
+    "ink": "#b3b7bb"
+  },
+  "Desc_IronRod_C": {
+    "swatch": "#767b7e",
+    "ink": "#888b8c"
+  },
+  "Desc_IronScrew_C": {
+    "swatch": "#2b6cc4",
+    "ink": "#4a8be5"
+  },
+  "Desc_Leaves_C": {
+    "swatch": "#32492d",
+    "ink": "#789272"
+  },
+  "Desc_LiquidBiofuel_C": {
+    "swatch": "#50b62a",
+    "ink": "#50b62a"
+  },
+  "Desc_LiquidFuel_C": {
+    "swatch": "#f79600",
+    "ink": "#f79600"
+  },
+  "Desc_LiquidOil_C": {
+    "swatch": "#151415",
+    "ink": "#8c8b8c"
+  },
+  "Desc_LiquidTurboFuel_C": {
+    "swatch": "#ee0000",
+    "ink": "#a8827b"
+  },
+  "Desc_ModularFrameFused_C": {
+    "swatch": "#a1a3a9",
+    "ink": "#a1a3a9"
+  },
+  "Desc_ModularFrameHeavy_C": {
+    "swatch": "#333231",
+    "ink": "#8c8b89"
+  },
+  "Desc_ModularFrameLightweight_C": {
+    "swatch": "#3a3938",
+    "ink": "#8c8b8a"
+  },
+  "Desc_ModularFrame_C": {
+    "swatch": "#6d706f",
+    "ink": "#8a8b8a"
+  },
+  "Desc_MotorLightweight_C": {
+    "swatch": "#101210",
+    "ink": "#898b89"
+  },
+  "Desc_Motor_C": {
+    "swatch": "#414345",
+    "ink": "#898b8e"
+  },
+  "Desc_Mycelia_C": {
+    "swatch": "#6f6f73",
+    "ink": "#8a8a8f"
+  },
+  "Desc_NitricAcid_C": {
+    "swatch": "#e2e2bc",
+    "ink": "#e2e2bc"
+  },
+  "Desc_NitrogenGas_C": {
+    "swatch": "#77767e",
+    "ink": "#8b8a92"
+  },
+  "Desc_NobeliskCluster_C": {
+    "swatch": "#5d393d",
+    "ink": "#9c8587"
+  },
+  "Desc_NobeliskExplosive_C": {
+    "swatch": "#7f1c1b",
+    "ink": "#9b8683"
+  },
+  "Desc_NobeliskGas_C": {
+    "swatch": "#5e773d",
+    "ink": "#799358"
+  },
+  "Desc_NobeliskNuke_C": {
+    "swatch": "#3c4541",
+    "ink": "#838d88"
+  },
+  "Desc_NobeliskShockwave_C": {
+    "swatch": "#686d75",
+    "ink": "#868b93"
+  },
+  "Desc_NonFissibleUranium_C": {
+    "swatch": "#e1d947",
+    "ink": "#e1d947"
+  },
+  "Desc_NuclearFuelRod_C": {
+    "swatch": "#363a39",
+    "ink": "#888c8b"
+  },
+  "Desc_NuclearWaste_C": {
+    "swatch": "#ddd92c",
+    "ink": "#ddd92c"
+  },
+  "Desc_OreBauxite_C": {
+    "swatch": "#bf8971",
+    "ink": "#bf8971"
+  },
+  "Desc_OreCopper_C": {
+    "swatch": "#686e74",
+    "ink": "#878b8f"
+  },
+  "Desc_OreGold_C": {
+    "swatch": "#716c75",
+    "ink": "#8d8990"
+  },
+  "Desc_OreIron_C": {
+    "swatch": "#868992",
+    "ink": "#888b93"
+  },
+  "Desc_OreUranium_C": {
+    "swatch": "#5a7b46",
+    "ink": "#72945e"
+  },
+  "Desc_PackagedAlumina_C": {
+    "swatch": "#9ea1af",
+    "ink": "#9ea1af"
+  },
+  "Desc_PackagedBiofuel_C": {
+    "swatch": "#61854a",
+    "ink": "#709559"
+  },
+  "Desc_PackagedIonizedFuel_C": {
+    "swatch": "#fbe312",
+    "ink": "#fbe312"
+  },
+  "Desc_PackagedNitricAcid_C": {
+    "swatch": "#d9d9dd",
+    "ink": "#d9d9dd"
+  },
+  "Desc_PackagedNitrogenGas_C": {
+    "swatch": "#adadba",
+    "ink": "#adadba"
+  },
+  "Desc_PackagedOilResidue_C": {
+    "swatch": "#5c0077",
+    "ink": "#94869b"
+  },
+  "Desc_PackagedOil_C": {
+    "swatch": "#171518",
+    "ink": "#8d8a8e"
+  },
+  "Desc_PackagedRocketFuel_C": {
+    "swatch": "#fde728",
+    "ink": "#fde728"
+  },
+  "Desc_PackagedSulfuricAcid_C": {
+    "swatch": "#d8d368",
+    "ink": "#d8d368"
+  },
+  "Desc_PackagedWater_C": {
+    "swatch": "#75adcb",
+    "ink": "#75adcb"
+  },
+  "Desc_PetroleumCoke_C": {
+    "swatch": "#151518",
+    "ink": "#8b8b8f"
+  },
+  "Desc_Plastic_C": {
+    "swatch": "#4aaaef",
+    "ink": "#4aaaef"
+  },
+  "Desc_PlutoniumCell_C": {
+    "swatch": "#333736",
+    "ink": "#898b8b"
+  },
+  "Desc_PlutoniumFuelRod_C": {
+    "swatch": "#dbd349",
+    "ink": "#dbd349"
+  },
+  "Desc_PlutoniumPellet_C": {
+    "swatch": "#63716d",
+    "ink": "#808e8a"
+  },
+  "Desc_PlutoniumWaste_C": {
+    "swatch": "#bdb529",
+    "ink": "#bdb529"
+  },
+  "Desc_PolymerResin_C": {
+    "swatch": "#191bb2",
+    "ink": "#768abf"
+  },
+  "Desc_PressureConversionCube_C": {
+    "swatch": "#1b1b21",
+    "ink": "#8a8a92"
+  },
+  "Desc_QuantumEnergy_C": {
+    "swatch": "#fffffe",
+    "ink": "#fffffe"
+  },
+  "Desc_QuantumOscillator_C": {
+    "swatch": "#6b6e7a",
+    "ink": "#888a95"
+  },
+  "Desc_QuartzCrystal_C": {
+    "swatch": "#d178cd",
+    "ink": "#d178cd"
+  },
+  "Desc_RawQuartz_C": {
+    "swatch": "#bb79be",
+    "ink": "#bb79be"
+  },
+  "Desc_Rebar_Explosive_C": {
+    "swatch": "#9a0b10",
+    "ink": "#a08581"
+  },
+  "Desc_Rebar_Spreadshot_C": {
+    "swatch": "#413e45",
+    "ink": "#8d8991"
+  },
+  "Desc_Rebar_Stunshot_C": {
+    "swatch": "#007aac",
+    "ink": "#3693c4"
+  },
+  "Desc_RocketFuel_C": {
+    "swatch": "#f00d06",
+    "ink": "#a8827c"
+  },
+  "Desc_Rotor_C": {
+    "swatch": "#566687",
+    "ink": "#7a8bae"
+  },
+  "Desc_Rubber_C": {
+    "swatch": "#3d3a3a",
+    "ink": "#8e8a8a"
+  },
+  "Desc_SAMFluctuator_C": {
+    "swatch": "#ffc16f",
+    "ink": "#ffc16f"
+  },
+  "Desc_SAMIngot_C": {
+    "swatch": "#e59144",
+    "ink": "#e59144"
+  },
+  "Desc_SAM_C": {
+    "swatch": "#442474",
+    "ink": "#8d889a"
+  },
+  "Desc_Silica_C": {
+    "swatch": "#e4e7ef",
+    "ink": "#e4e7ef"
+  },
+  "Desc_SingularityCell_C": {
+    "swatch": "#aaa3a4",
+    "ink": "#aaa3a4"
+  },
+  "Desc_Snow_C": {
+    "swatch": "#e4e3ef",
+    "ink": "#e4e3ef"
+  },
+  "Desc_SnowballProjectile_C": {
+    "swatch": "#eceaf3",
+    "ink": "#eceaf3"
+  },
+  "Desc_SpaceElevatorPart_10_C": {
+    "swatch": "#3d3a46",
+    "ink": "#8c8995"
+  },
+  "Desc_SpaceElevatorPart_11_C": {
+    "swatch": "#3e3945",
+    "ink": "#8d8994"
+  },
+  "Desc_SpaceElevatorPart_12_C": {
+    "swatch": "#a39d9f",
+    "ink": "#a39d9f"
+  },
+  "Desc_SpaceElevatorPart_1_C": {
+    "swatch": "#5f6582",
+    "ink": "#858a9f"
+  },
+  "Desc_SpaceElevatorPart_2_C": {
+    "swatch": "#39393c",
+    "ink": "#8b8b8e"
+  },
+  "Desc_SpaceElevatorPart_3_C": {
+    "swatch": "#161716",
+    "ink": "#8b8c8b"
+  },
+  "Desc_SpaceElevatorPart_4_C": {
+    "swatch": "#191919",
+    "ink": "#8e8e8e"
+  },
+  "Desc_SpaceElevatorPart_5_C": {
+    "swatch": "#3e3c3e",
+    "ink": "#8c8a8c"
+  },
+  "Desc_SpaceElevatorPart_6_C": {
+    "swatch": "#343639",
+    "ink": "#888b8e"
+  },
+  "Desc_SpaceElevatorPart_7_C": {
+    "swatch": "#333433",
+    "ink": "#8c8d8c"
+  },
+  "Desc_SpaceElevatorPart_8_C": {
+    "swatch": "#343537",
+    "ink": "#8a8b8e"
+  },
+  "Desc_SpaceElevatorPart_9_C": {
+    "swatch": "#151419",
+    "ink": "#8b8a90"
+  },
+  "Desc_SpikedRebar_C": {
+    "swatch": "#d28019",
+    "ink": "#d28019"
+  },
+  "Desc_SpitterParts_C": {
+    "swatch": "#b1a1a9",
+    "ink": "#b1a1a9"
+  },
+  "Desc_Stator_C": {
+    "swatch": "#464646",
+    "ink": "#8f8f8f"
+  },
+  "Desc_SteelIngot_C": {
+    "swatch": "#393c42",
+    "ink": "#878b92"
+  },
+  "Desc_SteelPipe_C": {
+    "swatch": "#393836",
+    "ink": "#8c8b8b"
+  },
+  "Desc_SteelPlateReinforced_C": {
+    "swatch": "#e1d9bb",
+    "ink": "#e1d9bb"
+  },
+  "Desc_SteelPlate_C": {
+    "swatch": "#343437",
+    "ink": "#8b8b8d"
+  },
+  "Desc_StingerParts_C": {
+    "swatch": "#141011",
+    "ink": "#8c8a8a"
+  },
+  "Desc_Stone_C": {
+    "swatch": "#b2a69b",
+    "ink": "#b2a69b"
+  },
+  "Desc_Sulfur_C": {
+    "swatch": "#bbaa53",
+    "ink": "#bbaa53"
+  },
+  "Desc_SulfuricAcid_C": {
+    "swatch": "#f2ff0e",
+    "ink": "#f2ff0e"
+  },
+  "Desc_TemporalProcessor_C": {
+    "swatch": "#403473",
+    "ink": "#8a87ad"
+  },
+  "Desc_TimeCrystal_C": {
+    "swatch": "#d5cad2",
+    "ink": "#d5cad2"
+  },
+  "Desc_TurboFuel_C": {
+    "swatch": "#de121d",
+    "ink": "#a7837e"
+  },
+  "Desc_UraniumCell_C": {
+    "swatch": "#c0b920",
+    "ink": "#c0b920"
+  },
+  "Desc_Water_C": {
+    "swatch": "#87b6d1",
+    "ink": "#87b6d1"
+  },
+  "Desc_Wire_C": {
+    "swatch": "#a26847",
+    "ink": "#a58472"
+  },
+  "Desc_Wood_C": {
+    "swatch": "#b09f83",
+    "ink": "#b09f83"
+  },
+  "Desc_XmasBall1_C": {
+    "swatch": "#770b0c",
+    "ink": "#9d8683"
+  },
+  "Desc_XmasBall2_C": {
+    "swatch": "#0002a5",
+    "ink": "#718bc0"
+  },
+  "Desc_XmasBall3_C": {
+    "swatch": "#827225",
+    "ink": "#978b50"
+  },
+  "Desc_XmasBall4_C": {
+    "swatch": "#807c72",
+    "ink": "#8f8b81"
+  },
+  "Desc_XmasBallCluster_C": {
+    "swatch": "#6f060a",
+    "ink": "#9c8683"
+  },
+  "Desc_XmasBow_C": {
+    "swatch": "#fe3334",
+    "ink": "#bf7971"
+  },
+  "Desc_XmasBranch_C": {
+    "swatch": "#95a759",
+    "ink": "#95a759"
+  },
+  "Desc_XmasStar_C": {
+    "swatch": "#4d3a12",
+    "ink": "#9e8860"
+  },
+  "Desc_XmasWreath_C": {
+    "swatch": "#3a451c",
+    "ink": "#839064"
+  }
+}

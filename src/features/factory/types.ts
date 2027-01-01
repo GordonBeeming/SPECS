@@ -66,6 +66,7 @@ export interface CreateFactoryInput {
   notes?: string;
   color?: string;
   iconId?: string;
+  position?: { worldX: number; worldY: number };
 }
 
 export interface SetFactoryIconInput {

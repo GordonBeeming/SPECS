@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use crate::features::logistics::splitter::BeltSplitLayout;
 use crate::features::planner::dto::PlanWarning;
 use crate::shared::gamedata::types::NodePurity;
 
@@ -47,6 +48,13 @@ pub struct Finding {
     pub category: Category,
     #[serde(flatten)]
     pub kind: FindingKind,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BeltSplitOutlet {
+    pub name: String,
+    pub ipm: f64,
 }
 
 /// One inconsistency. Same tagged-enum shape as `PlanWarning` so the
@@ -114,6 +122,15 @@ pub enum FindingKind {
         transport_kind: String,
         min_unlock_tier: u8,
     },
+    LinkTransportOverCapacity {
+        link_id: String,
+        from_factory_name: String,
+        to_factory_name: String,
+        item_name: String,
+        transport_kind: String,
+        requested_ipm: f32,
+        capacity_ipm: f32,
+    },
     /// A plan or machine uses an alt that's tier-reachable but not yet
     /// collected. The rolled-up shopping list lives on the report.
     LockedAltInUse {
@@ -133,6 +150,33 @@ pub enum FindingKind {
         item_name: String,
         drawn_ipm: f32,
         available_ipm: f32,
+    },
+    ExportProductionShort {
+        factory_id: String,
+        factory_name: String,
+        item_name: String,
+        missing_ipm: f64,
+    },
+    ExportSplitterTier {
+        factory_id: String,
+        factory_name: String,
+        item_name: String,
+        required_tier: u8,
+    },
+    ExportSplitNeedsReview {
+        factory_id: String,
+        factory_name: String,
+        item_name: String,
+        relies_on_imports: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        suggested_production_ipm: Option<f64>,
+    },
+    ExportSplitLayout {
+        factory_id: String,
+        factory_name: String,
+        item_name: String,
+        outlets: Vec<BeltSplitOutlet>,
+        layout: BeltSplitLayout,
     },
     /// A link's source factory doesn't plan the item at all.
     LinkSourceMissingProduct {

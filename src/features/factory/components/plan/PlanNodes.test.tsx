@@ -69,7 +69,7 @@ const recipeCardProps = {
   // matching how every other test in this file already renders.
   unclaimedRawNames: [] as string[],
   onSwapRecipe: vi.fn(),
-  onOpenSources: vi.fn(),
+  onChooseImport: vi.fn(),
   onStartExport: vi.fn(),
   onSetExport: vi.fn(),
   onImportFromProducer: vi.fn(),
@@ -82,21 +82,21 @@ describe("RecipeStepNodeCard", () => {
     expect(screen.getByText(/2× Constructor @ 100%/)).toBeInTheDocument();
     expect(screen.getByText("Product")).toBeInTheDocument();
     // Targets are built here by definition — no sources affordance.
-    expect(screen.queryByText("Sources")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /import.*from another factory/i })).not.toBeInTheDocument();
   });
 
-  it("opens the sources panel for non-target steps", async () => {
+  it("opens the factory picker from an intermediate even when no producer is suggested", async () => {
     const user = userEvent.setup();
-    const onOpenSources = vi.fn();
+    const onChooseImport = vi.fn();
     render(
       <RecipeStepNodeCard
         node={{ ...recipeNode, isTarget: false, targetIpm: null }}
         {...recipeCardProps}
-        onOpenSources={onOpenSources}
+        onChooseImport={onChooseImport}
       />,
     );
-    await user.click(screen.getByText("Sources"));
-    expect(onOpenSources).toHaveBeenCalledWith("Desc_Cable_C");
+    await user.click(screen.getByRole("button", { name: "Import Cable from another factory" }));
+    expect(onChooseImport).toHaveBeenCalledWith("Desc_Cable_C");
   });
 
   it("starts an export on a non-target step at the current rate", async () => {
@@ -426,6 +426,8 @@ describe("RecipeStepNodeCard", () => {
         onSwapRecipe={onSwap}
       />,
     );
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Change recipe for Cable" }));
     await user.click(screen.getByRole("combobox"));
     await user.click(await screen.findByRole("option", { name: /Insulated Cable/ }));
     expect(onSwap).toHaveBeenCalledWith("Desc_Cable_C", "Recipe_Alternate_Cable_C");
@@ -498,6 +500,33 @@ describe("ImportNodeCard", () => {
     expect(onAddLocal).toHaveBeenCalledWith("Desc_Wire_C");
   });
 
+  it("reopens the factory picker for an existing import without changing its sources", async () => {
+    const user = userEvent.setup();
+    const onChooseImport = vi.fn();
+    const onOpenSources = vi.fn();
+    const onAddLocal = vi.fn();
+    render(
+      <ImportNodeCard
+        node={{
+          ...importNode,
+          allocations: [{ sourceFactoryId: "fac-wire", resolvedIpm: 50 }],
+          unassignedIpm: 70,
+        }}
+        {...baseProps}
+        onChooseImport={onChooseImport}
+        onOpenSources={onOpenSources}
+        onAddLocal={onAddLocal}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Choose factory for Wire" }));
+    expect(onChooseImport).toHaveBeenCalledWith("Desc_Wire_C");
+    expect(onOpenSources).not.toHaveBeenCalled();
+    expect(onAddLocal).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Sources" }));
+    expect(onOpenSources).toHaveBeenCalledWith("Desc_Wire_C");
+  });
+
   it("labels the imported share when a local line also builds it", () => {
     render(<ImportNodeCard node={importNode} {...baseProps} hasLocal />);
     expect(screen.getByText("Imported share")).toBeInTheDocument();
@@ -509,6 +538,7 @@ describe("RawInputNodeCard", () => {
   it("shows danger styling when demand exceeds claimed supply", () => {
     render(
       <RawInputNodeCard
+        onChooseImport={vi.fn()}
         node={{
           kind: "raw",
           nodeKey: "raw:Desc_OreCopper_C",

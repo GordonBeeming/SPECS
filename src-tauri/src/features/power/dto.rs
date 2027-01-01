@@ -88,4 +88,7 @@ pub struct PowerFuelFlow {
     pub item_name: String,
     pub is_fluid: bool,
     pub per_minute: f32,
+    /// The portion outside the machine recipe ledger.
+    #[serde(skip)]
+    pub(crate) placed_per_minute: f32,
 }
