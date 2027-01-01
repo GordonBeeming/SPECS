@@ -281,7 +281,7 @@ function DropdownPanel({ filtered, value, multiple, optionsCount, query }: Dropd
                 value={option.value}
                 className={({ active }) =>
                   `cursor-pointer px-3 py-1.5 text-sm ${
-                    active ? "bg-primary text-white" : "text-fg"
+                    active ? "bg-primary text-on-bright" : "text-fg"
                   }`
                 }
               >

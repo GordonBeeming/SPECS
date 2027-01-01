@@ -14,4 +14,5 @@
 pub mod commands;
 pub mod domain;
 pub mod dto;
+pub mod floor;
 pub mod repo;

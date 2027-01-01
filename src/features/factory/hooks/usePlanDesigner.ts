@@ -6,16 +6,33 @@ import type {
   ComputePlanResult,
   FactoryPlan,
   PlanImportSpec,
+  PlanGraph,
   PlanTargetSpec,
   PlannerError,
   SavePlanResult,
 } from "@/features/planner/types";
 import { queryKeys } from "@/shared/query/keys";
 import { useCurrentPlaythrough } from "@/features/playthrough/hooks/usePlaythroughs";
+import { FLOW_EPS } from "@/shared/format/rates";
 
 /** Compute is debounced so slider scrubs / fast typing don't queue a
  * Tauri round-trip per keystroke. 250 ms keeps the graph feeling live. */
 const COMPUTE_DEBOUNCE_MS = 250;
+
+function waitForPreviewDraft(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const abort = () => {
+      window.clearTimeout(timeout);
+      reject(signal.reason);
+    };
+    const timeout = window.setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    }, COMPUTE_DEBOUNCE_MS);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
 
 /** Global optimizer guard. localStorage-tunable until a settings
  * surface exists; overruns fall back to the greedy chain server-side. */
@@ -56,17 +73,23 @@ function statesEqual(a: PlanWorkingState, b: PlanWorkingState): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+function importNode(graph: PlanGraph, itemId: string) {
+  return graph.nodes.find((node) => node.kind === "import" && node.itemId === itemId);
+}
+
 /**
  * The designer's brain: loads the saved plan, holds the working copy,
  * recomputes the graph (debounced) on every edit, and saves with a
  * grouped undo (reverse = re-save the previously persisted inputs).
  */
-export function usePlanDesigner(factoryId: string) {
+export function usePlanDesigner(factoryId: string, fullImportItemId: string | null = null) {
   const playthrough = useCurrentPlaythrough();
   const queryClient = useQueryClient();
+  const playthroughId = playthrough.data?.id ?? null;
+  const planKey = useMemo(() => [...queryKeys.factory.plan(factoryId), playthroughId] as const, [factoryId, playthroughId]);
 
   const planQuery = useQuery({
-    queryKey: [...queryKeys.factory.plan(factoryId), playthrough.data?.id ?? null] as const,
+    queryKey: planKey,
     queryFn: () => plannerApi.getPlan(factoryId),
     enabled: !!playthrough.data,
   });
@@ -93,8 +116,46 @@ export function usePlanDesigner(factoryId: string) {
   // local edits" = working differs from it (not from the just-refetched data).
   const seededFor = useRef<string | null>(null);
   const lastSeeded = useRef<PlanWorkingState | null>(null);
+  type AcknowledgedWrite = { key: typeof planKey; queryUpdateCount: number | undefined; working: PlanWorkingState };
+  const [acknowledgedWrite, setAcknowledgedWrite] = useState<AcknowledgedWrite | null>(null);
+  const acknowledgedWriteRef = useRef<AcknowledgedWrite | null>(null);
+  const activePlanKey = useRef(planKey);
+  activePlanKey.current = planKey;
   const workingRef = useRef<PlanWorkingState | null>(null);
   workingRef.current = working;
+  const previewPicker = useMemo(() => ({ playthroughId, factoryId, fullImportItemId }), [playthroughId, factoryId, fullImportItemId]);
+  const requestedPicker = useRef<typeof previewPicker | null>(null);
+  const fullImportPreview = useQuery({
+    queryKey: ["factory", "full-import-preview", playthroughId, factoryId, fullImportItemId, working, computeNonce],
+    enabled: !!playthrough.data && !!working && !!fullImportItemId,
+    gcTime: 0,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      if (!working || !fullImportItemId) throw new Error("The import preview is no longer active.");
+      // The first preview is immediate. Subsequent draft queries are cancelled
+      // while waiting if another edit replaces them, before any solver IPC.
+      if (requestedPicker.current === previewPicker) await waitForPreviewDraft(signal);
+      else requestedPicker.current = previewPicker;
+      signal.throwIfAborted();
+      if (working.targets.some((target) => target.itemId === fullImportItemId)) return 0;
+
+      // Cutting the local recipe can also remove recycling and byproducts.
+      // Measure the new graph's demand before assigning any supplier or cap.
+      const preview = await plannerApi.computePlan({
+        factoryId,
+        targets: working.targets,
+        imports: [
+          ...working.imports.filter((source) => source.itemId !== fullImportItemId),
+          { itemId: fullImportItemId, sourceFactoryId: null, ipmCap: null },
+        ],
+        recipeOverrides: working.recipeOverrides,
+        options: { includeSam: working.includeSam, solverBudgetMs: solverBudgetMs() },
+      });
+      if (preview.kind !== "ok") throw new Error("Couldn't calculate demand after switching to an import.");
+      const node = importNode(preview.graph, fullImportItemId);
+      return node?.kind === "import" ? node.ipm : 0;
+    },
+  });
   useEffect(() => {
     if (!planQuery.data) return;
     const incoming = workingFromPlan(planQuery.data);
@@ -184,11 +245,18 @@ export function usePlanDesigner(factoryId: string) {
   /** Re-solve against the current world without editing the plan. */
   const recompute = useCallback(() => setComputeNonce((n) => n + 1), []);
 
-  const persisted = planQuery.data;
+  const persistedWorking = useCallback((write = acknowledgedWriteRef.current) => {
+    const query = queryClient.getQueryState<FactoryPlan>(planKey);
+    // The mutation response can arrive before its invalidation refetch. Until
+    // the query advances, the acknowledged write is newer than its cached read.
+    if (write?.key === planKey && write.queryUpdateCount === query?.dataUpdateCount) return write.working;
+    return query?.data ? workingFromPlan(query.data) : null;
+  }, [planKey, queryClient]);
+  const { data: persisted, dataUpdatedAt } = planQuery;
   const dirty = useMemo(() => {
-    if (!working || !persisted) return false;
-    return !statesEqual(working, workingFromPlan(persisted));
-  }, [working, persisted]);
+    const saved = persistedWorking(acknowledgedWrite);
+    return Boolean(working && saved && !statesEqual(working, saved));
+  }, [working, persisted, dataUpdatedAt, persistedWorking, acknowledgedWrite]);
 
   const update = useCallback((fn: (prev: PlanWorkingState) => PlanWorkingState) => {
     setWorking((prev) => (prev ? fn(prev) : prev));
@@ -383,36 +451,103 @@ export function usePlanDesigner(factoryId: string) {
     queryClient.invalidateQueries({ queryKey: queryKeys.factory.list });
     queryClient.invalidateQueries({ queryKey: queryKeys.factory.ledger(factoryId) });
     queryClient.invalidateQueries({ queryKey: queryKeys.factory.unsourcedInputs });
+    queryClient.invalidateQueries({ queryKey: queryKeys.factory.exportOffers });
     queryClient.invalidateQueries({ queryKey: queryKeys.logistics.list });
     queryClient.invalidateQueries({ queryKey: ["factory", "machine-layouts", factoryId] });
   }, [queryClient, factoryId]);
 
-  const save = useCallback(async (): Promise<SavePlanResult | null> => {
-    if (!working) return null;
-    const next = working;
+  const saveInFlight = useRef<Promise<SavePlanResult | null> | null>(null);
+  const persist = useCallback((next: PlanWorkingState) => {
     setSaving(true);
-    setSaveError(null);
-    try {
-      const result = await plannerApi.savePlan({
-        factoryId,
-        targets: next.targets,
-        imports: next.imports,
-        recipeOverrides: next.recipeOverrides,
-        options: { includeSam: next.includeSam, solverBudgetMs: solverBudgetMs() },
-      });
-      // Rebaseline: what we just saved IS the new persisted plan, so it's no
-      // longer a "local edit". Without this, a window that saved once would
-      // read as permanently dirty and never adopt another window's later save.
-      lastSeeded.current = next;
-      invalidateAfterSave();
-      return result;
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err));
-      return null;
-    } finally {
-      setSaving(false);
+    const previous = saveInFlight.current;
+    const pending = (async () => {
+      // An explicit import can arrive while an older edit is autosaving.
+      // Serialize those complete snapshots so that edit cannot erase the request.
+      if (previous) await previous;
+      setSaveError(null);
+      try {
+        const result = await plannerApi.savePlan({
+          factoryId,
+          targets: next.targets,
+          imports: next.imports,
+          recipeOverrides: next.recipeOverrides,
+          options: { includeSam: next.includeSam, solverBudgetMs: solverBudgetMs() },
+        });
+        if (activePlanKey.current === planKey) {
+          const write = { key: planKey, queryUpdateCount: queryClient.getQueryState(planKey)?.dataUpdateCount, working: next };
+          acknowledgedWriteRef.current = write;
+          setAcknowledgedWrite(write);
+          lastSeeded.current = next;
+        }
+        invalidateAfterSave();
+        return result;
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    })();
+    saveInFlight.current = pending;
+    void pending.then(() => {
+      if (saveInFlight.current === pending) {
+        saveInFlight.current = null;
+        setSaving(false);
+      }
+    });
+    return pending;
+  }, [factoryId, invalidateAfterSave, planKey, queryClient]);
+
+  const save = useCallback((): Promise<SavePlanResult | null> => {
+    const current = workingRef.current;
+    const saved = persistedWorking();
+    if (!current || (saved && statesEqual(current, saved))) {
+      return saveInFlight.current ?? Promise.resolve(null);
     }
-  }, [working, factoryId, invalidateAfterSave]);
+    return persist(current);
+  }, [persist, persistedWorking]);
+
+  const importEntireInput = useCallback(async (sourceFactoryId: string): Promise<number | null> => {
+    const itemId = fullImportItemId;
+    const current = workingRef.current;
+    const demand = fullImportPreview.data ?? 0;
+    if (!current || current !== working || !itemId || sourceFactoryId === factoryId ||
+      !fullImportPreview.isSuccess || fullImportPreview.isFetching || !Number.isFinite(demand) || demand <= 0) {
+      return null;
+    }
+    // Caps are stored to two decimal places. Round up enough to cover demand
+    // after reopening, without promoting normal differences from f32 math.
+    const requestedIpm = Math.max(0.01, Math.ceil((demand - FLOW_EPS) * 100) / 100);
+    const existing = current.imports.filter((source) => source.itemId === itemId);
+    const matching = existing.length === 1 && existing[0].sourceFactoryId === sourceFactoryId &&
+      existing[0].ipmCap === requestedIpm;
+    // An explicit rate persists this request even when the source covers zero.
+    const next = matching ? current : {
+      ...current,
+      imports: [
+        ...current.imports.filter((source) => source.itemId !== itemId),
+        { itemId, sourceFactoryId, ipmCap: requestedIpm },
+      ],
+    };
+    if (!matching) {
+      workingRef.current = next;
+      setWorking(next);
+    }
+    const savedWorking = persistedWorking();
+    if (!saveInFlight.current && savedWorking && statesEqual(next, savedWorking)) {
+      return demand;
+    }
+    const saved = await persist(next);
+    if (!saved) {
+      if (!matching && workingRef.current === next) {
+        workingRef.current = current;
+        setWorking(current);
+      }
+      return null;
+    }
+    const node = importNode(saved.graph, itemId);
+    return node?.kind === "import"
+      ? node.allocations.find((allocation) => allocation.sourceFactoryId === sourceFactoryId)?.resolvedIpm ?? null
+      : null;
+  }, [factoryId, fullImportItemId, fullImportPreview.data, fullImportPreview.isFetching, fullImportPreview.isSuccess, persist, persistedWorking, working]);
 
   // Background autosave: once edits settle (and the graph computed
   // without a structural error), persist — leaving the screen can't
@@ -432,10 +567,9 @@ export function usePlanDesigner(factoryId: string) {
 
   /** Awaitable flush for navigation (Back). */
   const flush = useCallback(async () => {
-    if (dirty) {
-      await saveRef.current();
-    }
-  }, [dirty]);
+    await saveInFlight.current;
+    await saveRef.current();
+  }, []);
 
   return {
     planQuery,
@@ -452,6 +586,8 @@ export function usePlanDesigner(factoryId: string) {
     setTargetIpm,
     setTargetExport,
     addExternalSource,
+    fullImportPreview,
+    importEntireInput,
     removeLocalSource,
     addLocalSource,
     clearSources,

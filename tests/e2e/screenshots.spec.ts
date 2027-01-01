@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
- * Reference-screenshot suite. Captures both light and dark variants
- * of each route at 1280×800 to `docs/screens/`. Run locally with:
+ * Reference-screenshot suite. Captures the dark workspace
+ * for each route at 1280×800 to `docs/screens/`. Run locally with:
  *
  *   bun run e2e:screenshots
  *
@@ -36,28 +36,10 @@ const ROUTES = [
 ] as const;
 
 for (const route of ROUTES) {
-  for (const theme of ["light", "dark"] as const) {
-    test(`${route.id} — ${theme}`, async ({ page }) => {
-      await page.goto("/");
-      // Theme toggle. The shell defaults to whichever mode `prefers-color-
-      // scheme` resolves to in the test browser; force the explicit one
-      // we want by clicking the toggle if needed.
-      const html = page.locator("html");
-      const currentMode = await html.evaluate((el) =>
-        el.classList.contains("dark") ? "dark" : "light",
-      );
-      if (currentMode !== theme) {
-        await page.getByRole("button", { name: "Toggle theme" }).click();
-      }
-      await page.getByRole("button", { name: route.nav }).click();
-      // Settle in case TanStack Query is still in flight (it
-      // resolves to empty data without a Tauri backend, so this
-      // is short).
-      await page.waitForTimeout(500);
-      await page.screenshot({
-        path: resolve(OUT, `${route.id}-${theme}.png`),
-        fullPage: false,
-      });
-    });
-  }
+  test(`${route.id} — reference`, async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: route.nav }).click();
+    await page.locator("#splash").waitFor({ state: "detached" });
+    await page.screenshot({ path: resolve(OUT, `${route.id}-dark.png`), fullPage: false, animations: "disabled" });
+  });
 }

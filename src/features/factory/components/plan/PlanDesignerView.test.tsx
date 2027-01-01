@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -18,11 +18,24 @@ import { PlanDesignerView } from "./PlanDesignerView";
 // The popped-out variant registers a close handler on the real Tauri
 // window so a debounced plan edit can't be lost — there's no window to
 // reach for outside the app shell.
+const { windowCloseRequested } = vi.hoisted(() => ({
+  windowCloseRequested: vi.fn<(handler: (event: { preventDefault: () => void }) => Promise<void>) => Promise<() => void>>(
+    () => Promise.resolve(() => {}),
+  ),
+}));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({
-    onCloseRequested: () => Promise.resolve(() => {}),
+    onCloseRequested: windowCloseRequested,
     destroy: () => Promise.resolve(),
   }),
+}));
+vi.mock("./PlanGraphCanvas", () => ({
+  PlanGraphCanvas: () => <div>Production flow</div>,
+}));
+vi.mock("../../floor/FactoryFloorView", () => ({
+  FactoryFloorView: ({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) => (
+    <input aria-label="Floor draft" onChange={() => onDirtyChange(true)} />
+  ),
 }));
 
 // A plan with no targets renders the first-product prompt instead of the
@@ -47,6 +60,7 @@ function renderPlan(props: Partial<{ popped: boolean }> = {}) {
 }
 
 beforeEach(() => {
+  windowCloseRequested.mockClear();
   vi.spyOn(playthroughApi, "current").mockResolvedValue({
     id: "p",
     displayName: "Run",
@@ -113,6 +127,26 @@ afterEach(() => {
 });
 
 describe("<PlanDesignerView /> — the first-product prompt", () => {
+  it("shows the export demand inside an empty supplier’s product picker", async () => {
+    vi.spyOn(logisticsApi, "list").mockResolvedValue([{
+      id: "frame-route",
+      fromFactoryId: "f1",
+      toFactoryId: "control-units",
+      itemId: "Desc_ModularFrameHeavy_C",
+      itemsPerMinute: 5,
+      transportKind: "belt",
+      transportPlanJson: "null",
+      createdAt: "2026-05-10T00:00:00Z",
+      updatedAt: "2026-05-10T00:00:00Z",
+    }]);
+    vi.spyOn(plannerApi, "listExportOffers").mockResolvedValue([]);
+    renderPlan();
+
+    const picker = await screen.findByRole("dialog", { name: /what should .* make/i });
+    const shortage = await screen.findByText("5/min needs to be made available for export");
+    expect(picker).toContainElement(shortage);
+  });
+
   it("dismisses on 'Skip for now', keeping the factory with an empty plan", async () => {
     // A Coal Power Station makes power and no item at all, so OK and
     // Delete used to be the only two exits.
@@ -155,11 +189,7 @@ describe("<PlanDesignerView /> — the first-product prompt", () => {
       { itemId: "Desc_Coal_C", tier: 0, standardTier: 0 },
       { itemId: "Desc_IronPlate_C", tier: 0, standardTier: 0 },
     ]);
-    // The add below is removed again well inside the 250ms debounce, so
-    // this compute is expected to be cancelled rather than resolved —
-    // mocked anyway so a timing fluke can't fall through to a real
-    // Tauri call.
-    vi.spyOn(plannerApi, "computePlan").mockResolvedValue({
+    const compute = vi.spyOn(plannerApi, "computePlan").mockResolvedValue({
       kind: "ok",
       graph: {
         nodes: [],
@@ -179,24 +209,59 @@ describe("<PlanDesignerView /> — the first-product prompt", () => {
     const user = userEvent.setup();
     renderPlan();
 
-    await user.click(await screen.findByRole("button", { name: "Skip for now" }));
-    expect(
-      screen.queryByRole("dialog", { name: /what should .* make/i }),
-    ).not.toBeInTheDocument();
-
-    await user.click(screen.getByText("Add product"));
-    await user.click(await screen.findByRole("combobox"));
+    await user.click(await screen.findByRole("combobox", { name: "Product" }));
     await user.click(await screen.findByRole("option", { name: /Iron Plate/ }));
-    await user.click(screen.getByLabelText("Confirm adding Iron Plate"));
     expect(
       screen.queryByRole("dialog", { name: /what should .* make/i }),
     ).not.toBeInTheDocument();
+    await waitFor(() => expect(compute).toHaveBeenCalledWith(expect.objectContaining({
+      factoryId: "f1",
+      targets: [{ itemId: "Desc_IronPlate_C", ipm: 20, exportIpm: null }],
+    })));
 
     await user.click(screen.getByLabelText("Remove Iron Plate"));
     expect(
       await screen.findByRole("dialog", { name: /what should .* make/i }),
     ).toBeInTheDocument();
   });
+});
+
+it("preserves the floor draft when a later graph compute fails", async () => {
+  vi.spyOn(plannerApi, "getPlan").mockResolvedValue({
+    factoryId: "f1",
+    targets: [{ itemId: "Desc_Coal_C", ipm: 20, exportIpm: null }],
+    includeSam: false,
+    recipeOverrides: {},
+    imports: [],
+    layout: [],
+  });
+  const compute = vi.spyOn(plannerApi, "computePlan").mockResolvedValue({
+    kind: "ok",
+    graph: {
+      nodes: [{ kind: "raw", nodeKey: "coal", itemId: "Desc_Coal_C", itemName: "Coal", ipm: 20, claimedSupplyIpm: 20 }],
+      edges: [], totalMachines: 0, totalPowerMw: 0, extractorCount: 0,
+      extractorPowerMw: 0, rawDemand: {}, warnings: [], samForced: false,
+      uncollectedAlts: [], existingProducers: [],
+    },
+  });
+  const user = userEvent.setup();
+  renderPlan();
+  await user.click(await screen.findByRole("button", { name: "Factory floor" }));
+  const draft = screen.getByLabelText("Floor draft");
+  fireEvent.change(draft, { target: { value: "Moved a machine" } });
+  compute.mockRejectedValue(new Error("Planner unavailable"));
+  await user.click(screen.getByRole("button", { name: "Flow" }));
+  fireEvent.change(screen.getByLabelText("Rate for Coal"), { target: { value: "30" } });
+  fireEvent.blur(screen.getByLabelText("Rate for Coal"));
+  await screen.findByText(/This plan can't be computed right now/);
+  const preventDefault = vi.fn();
+  const [close] = windowCloseRequested.mock.calls[0];
+  await act(() => close({ preventDefault }));
+  expect(preventDefault).toHaveBeenCalledOnce();
+  expect(screen.getByLabelText("Floor draft")).toBe(draft);
+  expect(draft).toHaveValue("Moved a machine");
+  await user.click(screen.getByRole("button", { name: "Flow" }));
+  expect(screen.getByText(/This plan can't be computed right now/)).toBeVisible();
 });
 
 describe("<PlanDesignerView /> — Add power", () => {

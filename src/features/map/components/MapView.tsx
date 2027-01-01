@@ -6,6 +6,7 @@ import {
   LocateFixed,
   MapPin,
   Minus,
+  Pencil,
   Plus,
   RotateCcw,
 } from "lucide-react";
@@ -26,9 +27,13 @@ import {
   useExtractedResources,
   useItems,
   useRecipes,
+  useTransportVehicles,
 } from "@/features/library/hooks/useLibrary";
 import { TierBadge } from "@/features/library/components/TierBadge";
 import { useLogisticsLinks } from "@/features/logistics/hooks/useLogistics";
+import { LogisticsLinkEditor } from "@/features/logistics/components/LogisticsLinkEditor";
+import { parseTransportPlanJson, summariseSegments } from "@/features/logistics/components/TransportPlanPicker";
+import type { LogisticsLink } from "@/features/logistics/types";
 import { useAllPowerGens } from "@/features/power/hooks/usePower";
 import {
   useClearNodeClaim,
@@ -479,7 +484,7 @@ export function nodeClusters<T extends Pick<ResourceNodeRow, "id" | "x" | "y" | 
 
 /** Whether the OS asks for reduced motion. Guarded because jsdom (and
  * any non-browser host) has no `matchMedia`, the same guard
- * `useThemeMode` needs for `prefers-color-scheme`. */
+ * from the theme controller. */
 export function prefersReducedMotion(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -863,6 +868,16 @@ export function MapView() {
     flashTimer.current = window.setTimeout(() => setFlashNodeIds(new Set()), 2600);
   };
   const [selectedFactoryId, setSelectedFactoryId] = useState<string | null>(null);
+  const [routeEditor, setRouteEditor] = useState<{ linkId: string; playthroughId: string | null } | null>(null);
+  const routeToEdit = routeEditor?.playthroughId === playthroughId
+    ? links.data?.find((link) => link.id === routeEditor.linkId)
+    : undefined;
+  const [bindingFeedback, setBindingFeedback] = useState<{
+    playthroughId: string | null;
+    message: string;
+    error?: boolean;
+  } | null>(null);
+  const lastBinding = useRef(0);
   const [selectedWaterGroupId, setSelectedWaterGroupId] = useState<string | null>(null);
   // "What I'm currently placing": miner mark + clock for claims, count
   // + clock defaults for water groups. Scoped per playthrough — the
@@ -917,7 +932,7 @@ export function MapView() {
   // mode to be able to cancel, and its own handler above already owns
   // the key while it's up.
   useEffect(() => {
-    if (placingWater || placingFactory) return;
+    if (placingWater || placingFactory || routeToEdit) return;
     if (!selectedNodeId && !selectedFactoryId && !selectedWaterGroupId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -927,7 +942,7 @@ export function MapView() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [placingWater, placingFactory, selectedNodeId, selectedFactoryId, selectedWaterGroupId]);
+  }, [placingWater, placingFactory, routeToEdit, selectedNodeId, selectedFactoryId, selectedWaterGroupId]);
   const [showAllLinks, setShowAllLinks] = useState(() =>
     readBool(scopedKey(STORAGE.showAllLinks, playthroughId), true),
   );
@@ -966,6 +981,7 @@ export function MapView() {
   useEffect(() => {
     if (playthroughId === prevPlaythroughIdRef.current) return;
     prevPlaythroughIdRef.current = playthroughId;
+    setRouteEditor(null);
     setShowClaimedToo(readBool(scopedKey(STORAGE.showClaimed, playthroughId), true));
     setHiddenResourcesState(new Set(readStringArray(scopedKey(STORAGE.hiddenResources, playthroughId))));
     setHiddenPuritiesState(new Set(readStringArray(scopedKey(STORAGE.hiddenPurities, playthroughId))));
@@ -1143,6 +1159,41 @@ export function MapView() {
     [factories.data],
   );
 
+  const assignNodeToFactory = async (node: ResourceNodeRow, factoryId: string) => {
+    const factoryName = factoryNameById.get(factoryId);
+    if (!factoryName) return;
+    const binding = ++lastBinding.current;
+    const existing = node.claim;
+    setSelectedNodeId(null);
+    setSelectedWaterGroupId(null);
+    setSelectedFactoryId(factoryId);
+    setBindingFeedback({
+      playthroughId,
+      message: `Assigning ${node.resourceItemName} to ${factoryName}…`,
+    });
+    try {
+      await setClaim.mutateAsync({
+        nodeId: node.id,
+        minerId: claimDefaultExtractor(node, existing?.minerId ?? effectiveLoadout.minerId),
+        clockPct: existing?.clockPct ?? defaultClaimClockPct(node, effectiveLoadout),
+        factoryId,
+        notes: existing?.notes ?? null,
+      });
+      if (binding !== lastBinding.current) return;
+      setBindingFeedback({
+        playthroughId,
+        message: `${node.resourceItemName} assigned to ${factoryName}.`,
+      });
+    } catch (error) {
+      if (binding !== lastBinding.current) return;
+      setBindingFeedback({
+        playthroughId,
+        message: `Couldn't assign ${node.resourceItemName}. ${mapErrorMessage(error, "Drag the node again to retry.")}`,
+        error: true,
+      });
+    }
+  };
+
   // Same port-capacity sweep the Resources row and Validate panel read
   // from — reused here (never re-derived) so a claim edited on the map
   // can flag "over port cap" too, instead of only being caught once the
@@ -1167,6 +1218,24 @@ export function MapView() {
       x: (clientX - rect.left - state.positionX) / state.scale,
       y: (clientY - rect.top - state.positionY) / state.scale,
     };
+  };
+
+  const startFactoryPlacement = (clientX: number, clientY: number) => {
+    const map = clientToMap(clientX, clientY);
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!map || !rect || createFactory.isPending) return;
+    setPlacingFactory(false);
+    setPlacingWater(false);
+    setSelectedNodeId(null);
+    setSelectedFactoryId(null);
+    setSelectedWaterGroupId(null);
+    createFactory.reset();
+    setQuickCreate({
+      screenX: clientX - rect.left,
+      screenY: clientY - rect.top,
+      mapX: map.x,
+      mapY: map.y,
+    });
   };
 
   const commitImportSource = (importId: string, sourceFactoryId: string) => {
@@ -1497,136 +1566,141 @@ export function MapView() {
 
   return (
     <div className="flex h-full min-h-[600px] flex-col gap-3">
-      <Card>
-        <div className="flex items-start justify-between gap-3">
+      <Card className="!p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="flex items-center gap-2 text-lg font-semibold text-primary">
-              <MapPin className="h-4 w-4" />
-              Map
+            <h1 className="flex items-center gap-2 text-lg font-semibold text-fg">
+              <MapPin className="h-4 w-4 text-primary" /> Map
             </h1>
-            <p className="text-xs text-fg-muted">
-              Scroll to zoom, drag to pan. Click a node to claim it; drag a
-              factory pin to place it.
-            </p>
+            <p className="text-xs text-fg-muted">Drag a resource onto a factory to supply it.</p>
           </div>
-          <div className="flex items-center gap-3">
-            <label className="flex items-center gap-2 text-xs text-fg-muted">
-              <input
-                type="checkbox"
-                checked={showClaimedToo}
-                onChange={(e) => setShowClaimedToo(e.target.checked)}
-              />
-              Show claimed nodes too
-            </label>
-            <label
-              className="flex items-center gap-2 text-xs text-fg-muted"
-              title="Item flows between factories via logistics links — not the lines from claimed nodes to the factory they feed, which are always shown"
-            >
-              <input
-                type="checkbox"
-                checked={showAllLinks}
-                onChange={(e) => setShowAllLinks(e.target.checked)}
-              />
-              Show factory→factory links
-            </label>
-            <label className="flex items-center gap-2 text-xs text-fg-muted">
-              <input
-                type="checkbox"
-                checked={showWaterExtractors}
-                onChange={(e) => setShowWaterExtractors(e.target.checked)}
-              />
-              Show water extractors
-            </label>
-          </div>
-        </div>
-
-        <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="mr-1 text-fg-muted">Resources:</span>
-          {/* Isolating one resource used to cost a click per *other*
-              resource (#59) — with 15+ resource types that's over a
-              dozen clicks for what should be a two-click "just show me
-              iron" gesture. */}
-          <button
-            type="button"
-            onClick={() => setHiddenResources(new Set())}
-            className="rounded-full border border-border px-2 py-0.5 text-fg-muted hover:border-primary hover:text-fg"
-          >
-            Show all
-          </button>
-          <button
-            type="button"
-            onClick={() => setHiddenResources(new Set(resourceTypes.map((r) => r.id)))}
-            className="rounded-full border border-border px-2 py-0.5 text-fg-muted hover:border-primary hover:text-fg"
-          >
-            Hide all
-          </button>
-          {resourceTypes.map((r) => {
-            const hidden = hiddenResources.has(r.id);
-            return (
+          <details className="group w-full rounded-lg border border-border bg-bg-raised px-3 py-2 [open]:mt-1 sm:w-auto sm:open:w-full">
+            <summary className="cursor-pointer text-sm font-medium text-fg focus-visible:outline-2 focus-visible:outline-primary">
+              Map layers
+              {(hiddenResources.size + hiddenPurities.size) > 0 && (
+                <span className="ml-2 text-xs text-fg-muted">{hiddenResources.size + hiddenPurities.size} filters active</span>
+              )}
+            </summary>
+            <div className="mt-3 border-t border-border pt-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2 text-xs text-fg-muted">
+                  <input
+                    type="checkbox"
+                    checked={showClaimedToo}
+                    onChange={(e) => setShowClaimedToo(e.target.checked)}
+                  />
+                  Show claimed nodes too
+                </label>
+                <label
+                  className="flex items-center gap-2 text-xs text-fg-muted"
+                  title="Item flows between factories via logistics links — not the lines from claimed nodes to the factory they feed, which are always shown"
+                >
+                  <input
+                    type="checkbox"
+                    checked={showAllLinks}
+                    onChange={(e) => setShowAllLinks(e.target.checked)}
+                  />
+                  Show factory→factory links
+                </label>
+                <label className="flex items-center gap-2 text-xs text-fg-muted">
+                  <input
+                    type="checkbox"
+                    checked={showWaterExtractors}
+                    onChange={(e) => setShowWaterExtractors(e.target.checked)}
+                  />
+                  Show water extractors
+                </label>
+              </div>
+            <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="mr-1 text-fg-muted">Resources:</span>
+              {/* Isolating one resource used to cost a click per *other*
+                  resource (#59) — with 15+ resource types that's over a
+                  dozen clicks for what should be a two-click "just show me
+                  iron" gesture. */}
               <button
-                key={r.id}
                 type="button"
-                onClick={(e) => {
-                  // Plain click toggles this one resource. Alt/Option-
-                  // click "solos" it — hide every other resource in one
-                  // gesture, the fast path the issue asked for. A second
-                  // Alt-click on an already-soloed resource undoes it
-                  // (shows every resource again) rather than hiding the
-                  // last one and leaving the map blank.
-                  if (e.altKey) {
-                    const isSoloed =
-                      !hidden && resourceTypes.every((o) => o.id === r.id || hiddenResources.has(o.id));
-                    setHiddenResources(
-                      isSoloed
-                        ? new Set()
-                        : new Set(resourceTypes.filter((o) => o.id !== r.id).map((o) => o.id)),
-                    );
-                    return;
-                  }
-                  setHiddenResources((s) => toggleSet(s, r.id));
-                }}
-                aria-pressed={!hidden}
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 ${
-                  hidden
-                    ? "border-border bg-bg text-fg-muted line-through"
-                    : "border-primary/50 bg-primary/10 text-fg"
-                }`}
-                title={`${hidden ? `Show ${r.name}` : `Hide ${r.name}`} · Alt/Option-click to show only ${r.name}`}
+                onClick={() => setHiddenResources(new Set())}
+                className="rounded-full border border-border px-2 py-0.5 text-fg-muted hover:border-primary hover:text-fg"
               >
-                <Icon itemId={markerIconId(r.id)} alt="" className="h-3.5 w-3.5" />
-                {r.name}
+                Show all
               </button>
-            );
-          })}
-        </div>
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="mr-1 text-fg-muted">Purity:</span>
-          {(["Pure", "Normal", "Impure"] as const).map((p) => {
-            const hidden = hiddenPurities.has(p);
-            return (
               <button
-                key={p}
                 type="button"
-                onClick={() => setHiddenPurities((s) => toggleSet(s, p))}
-                aria-pressed={!hidden}
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 ${
-                  hidden
-                    ? "border-border bg-bg text-fg-muted line-through"
-                    : "border-primary/50 bg-primary/10 text-fg"
-                }`}
+                onClick={() => setHiddenResources(new Set(resourceTypes.map((r) => r.id)))}
+                className="rounded-full border border-border px-2 py-0.5 text-fg-muted hover:border-primary hover:text-fg"
               >
-                <span
-                  aria-hidden
-                  className="inline-block h-2 w-2 rounded-full"
-                  style={{
-                    background:
-                      p === "Pure" ? "#facc15" : p === "Normal" ? "#94a3b8" : "#b45309",
-                  }}
-                />
-                {p}
+                Hide all
               </button>
-            );
-          })}
+              {resourceTypes.map((r) => {
+                const hidden = hiddenResources.has(r.id);
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={(e) => {
+                      // Plain click toggles this one resource. Alt/Option-
+                      // click "solos" it — hide every other resource in one
+                      // gesture, the fast path the issue asked for. A second
+                      // Alt-click on an already-soloed resource undoes it
+                      // (shows every resource again) rather than hiding the
+                      // last one and leaving the map blank.
+                      if (e.altKey) {
+                        const isSoloed =
+                          !hidden && resourceTypes.every((o) => o.id === r.id || hiddenResources.has(o.id));
+                        setHiddenResources(
+                          isSoloed
+                            ? new Set()
+                            : new Set(resourceTypes.filter((o) => o.id !== r.id).map((o) => o.id)),
+                        );
+                        return;
+                      }
+                      setHiddenResources((s) => toggleSet(s, r.id));
+                    }}
+                    aria-pressed={!hidden}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 ${
+                      hidden
+                        ? "border-border bg-bg text-fg-muted line-through"
+                        : "border-primary/50 bg-primary/10 text-fg"
+                    }`}
+                    title={`${hidden ? `Show ${r.name}` : `Hide ${r.name}`} · Alt/Option-click to show only ${r.name}`}
+                  >
+                    <Icon itemId={markerIconId(r.id)} alt="" className="h-3.5 w-3.5" />
+                    {r.name}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="mr-1 text-fg-muted">Purity:</span>
+              {(["Pure", "Normal", "Impure"] as const).map((p) => {
+                const hidden = hiddenPurities.has(p);
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setHiddenPurities((s) => toggleSet(s, p))}
+                    aria-pressed={!hidden}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 ${
+                      hidden
+                        ? "border-border bg-bg text-fg-muted line-through"
+                        : "border-primary/50 bg-primary/10 text-fg"
+                    }`}
+                  >
+                    <span
+                      aria-hidden
+                      className="inline-block h-2 w-2 rounded-full"
+                      style={{
+                        background:
+                          p === "Pure" ? "#facc15" : p === "Normal" ? "#94a3b8" : "#b45309",
+                      }}
+                    />
+                    {p}
+                  </button>
+                );
+              })}
+            </div>
+            </div>
+          </details>
         </div>
       </Card>
 
@@ -1636,91 +1710,101 @@ export function MapView() {
               regardless of pan state. react-zoom-pan-pinch's built-in
               controls are minimal, so we render our own to keep the
               brand styling consistent. */}
-          <div className="absolute right-14 top-3 z-20">
-            <PlacementLoadout
-              loadout={effectiveLoadout}
-              onChange={setLoadout}
-              markOptions={minerMarkOptions}
-            />
-          </div>
+          <div className="pointer-events-none absolute right-3 top-3 z-20 flex items-start gap-2">
+            <div className="pointer-events-auto">
+              <PlacementLoadout
+                loadout={effectiveLoadout}
+                onChange={setLoadout}
+                markOptions={minerMarkOptions}
+              />
+            </div>
 
-          <div className="absolute right-3 top-3 z-20 flex flex-col gap-1">
-            <button
-              type="button"
-              aria-label="Zoom in"
-              onClick={() => wrapRef.current?.zoomIn()}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-bg-raised/90 text-fg hover:bg-bg-raised"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              aria-label="Zoom out"
-              onClick={() => wrapRef.current?.zoomOut()}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-bg-raised/90 text-fg hover:bg-bg-raised"
-            >
-              <Minus className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              aria-label="Reset view"
-              onClick={() => wrapRef.current?.setTransform(0, 0, DEFAULT_SCALE)}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-bg-raised/90 text-fg hover:bg-bg-raised"
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              aria-label="Jump to my claims"
-              disabled={claimedNodes.length === 0}
-              onClick={jumpToClaims}
-              title={
-                claimedNodes.length === 0
-                  ? "No claimed nodes yet"
-                  : `Jump to your ${claimedNodes.length} claimed node${claimedNodes.length === 1 ? "" : "s"}`
-              }
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-bg-raised/90 text-fg hover:bg-bg-raised disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-bg-raised/90"
-            >
-              <LocateFixed className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              aria-label={placingFactory ? "Cancel factory placement" : "Place a factory"}
-              aria-pressed={placingFactory}
-              title={
-                placingFactory
-                  ? "Click the map to place · Esc to cancel"
-                  : "Place a factory — click, then click the map"
-              }
-              onClick={() => setPlacingFactory((v) => !v)}
-              className={`relative inline-flex h-8 w-8 items-center justify-center rounded-md border ${
-                placingFactory
-                  ? "border-primary bg-primary/25 text-fg"
-                  : "border-border bg-bg-raised/90 text-fg hover:bg-bg-raised"
-              }`}
-            >
-              <FactoryGlyph className="h-4 w-4 text-primary" />
-              <Plus className="absolute -right-1 -top-1 h-3 w-3 rounded-full bg-bg-raised text-fg" />
-            </button>
-            <button
-              type="button"
-              aria-label={placingWater ? "Cancel water placement" : "Place water extractors"}
-              aria-pressed={placingWater}
-              title={
-                placingWater
-                  ? "Click the map to place · Esc to cancel"
-                  : `Place water extractors (${loadout.waterCount}× @ ${loadout.waterClockPct}%)`
-              }
-              onClick={() => setPlacingWater((v) => !v)}
-              className={`relative inline-flex h-8 w-8 items-center justify-center rounded-md border ${
-                placingWater
-                  ? "border-accent bg-accent/25 text-fg"
-                  : "border-border bg-bg-raised/90 text-fg hover:bg-bg-raised"
-              }`}
-            >
-              <Droplets className="h-4 w-4 text-accent" />
-              <Plus className="absolute -right-1 -top-1 h-3 w-3 rounded-full bg-bg-raised text-fg" />
-            </button>
+            <div className="pointer-events-auto flex flex-col items-end gap-1">
+              <button
+                type="button"
+                aria-label="Zoom in"
+                onClick={() => wrapRef.current?.zoomIn()}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-bg-raised/90 text-fg hover:bg-bg-raised"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Zoom out"
+                onClick={() => wrapRef.current?.zoomOut()}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-bg-raised/90 text-fg hover:bg-bg-raised"
+              >
+                <Minus className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Reset view"
+                onClick={() => wrapRef.current?.setTransform(0, 0, DEFAULT_SCALE)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-bg-raised/90 text-fg hover:bg-bg-raised"
+              >
+                <RotateCcw className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Jump to my claims"
+                disabled={claimedNodes.length === 0}
+                onClick={jumpToClaims}
+                title={
+                  claimedNodes.length === 0
+                    ? "No claimed nodes yet"
+                    : `Jump to your ${claimedNodes.length} claimed node${claimedNodes.length === 1 ? "" : "s"}`
+                }
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-bg-raised/90 text-fg hover:bg-bg-raised disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-bg-raised/90"
+              >
+                <LocateFixed className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                aria-label={placingFactory ? "Cancel factory placement" : "Place a factory"}
+                aria-pressed={placingFactory}
+                disabled={createFactory.isPending}
+                title={
+                  placingFactory
+                    ? "Click the map to place · Esc to cancel"
+                    : "Place a factory — click, then click the map"
+                }
+                onClick={() => {
+                  setPlacingWater(false);
+                  setQuickCreate(null);
+                  setPlacingFactory((v) => !v);
+                }}
+                className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 text-xs font-medium ${
+                  placingFactory
+                    ? "border-primary bg-primary/25 text-fg"
+                    : "border-border bg-bg-raised/90 text-fg hover:bg-bg-raised"
+                }`}
+              >
+                <FactoryGlyph className="h-4 w-4 text-primary" />
+                {placingFactory ? "Cancel placement" : "Place factory"}
+              </button>
+              <button
+                type="button"
+                aria-label={placingWater ? "Cancel water placement" : "Place water extractors"}
+                aria-pressed={placingWater}
+                title={
+                  placingWater
+                    ? "Click the map to place · Esc to cancel"
+                    : `Place water extractors (${loadout.waterCount}× @ ${loadout.waterClockPct}%)`
+                }
+                onClick={() => {
+                  setPlacingFactory(false);
+                  setPlacingWater((v) => !v);
+                }}
+                className={`relative inline-flex h-8 w-8 items-center justify-center rounded-md border ${
+                  placingWater
+                    ? "border-accent bg-accent/25 text-fg"
+                    : "border-border bg-bg-raised/90 text-fg hover:bg-bg-raised"
+                }`}
+              >
+                <Droplets className="h-4 w-4 text-accent" />
+                <Plus className="absolute -right-1 -top-1 h-3 w-3 rounded-full bg-bg-raised text-fg" />
+              </button>
+            </div>
           </div>
 
           {/* The armed toolbar button's own colour change is easy to
@@ -1736,15 +1820,10 @@ export function MapView() {
           {(placingWater || placingFactory) && (
             <div
               role="status"
-              // `accent` is a dark blue in both themes, so white
-              // stays its readable pairing; `primary` inverts (dark
-              // blue on light, bright cyan on dark) and needs the
-              // theme's own background colour to keep contrast on both
-              // sides. One token for both fills fails one of them.
-              className={`pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium shadow-lg ${
+              className={`pointer-events-none absolute left-1/2 bottom-3 z-30 -translate-x-1/2 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium shadow-lg ${
                 placingWater
-                  ? "border-accent bg-accent text-white"
-                  : "border-primary bg-primary text-bg"
+                  ? "border-accent bg-accent text-on-bright"
+                  : "border-primary bg-primary text-on-bright"
               }`}
             >
               {placingWater
@@ -1797,18 +1876,7 @@ export function MapView() {
                   }}
                   onClick={(e) => {
                     if (placingFactory) {
-                      const map = clientToMap(e.clientX, e.clientY);
-                      const rect = containerRef.current?.getBoundingClientRect();
-                      if (!map || !rect) return;
-                      setPlacingFactory(false);
-                      setSelectedNodeId(null);
-                      setSelectedFactoryId(null);
-                      setQuickCreate({
-                        screenX: e.clientX - rect.left,
-                        screenY: e.clientY - rect.top,
-                        mapX: map.x,
-                        mapY: map.y,
-                      });
+                      startFactoryPlacement(e.clientX, e.clientY);
                       return;
                     }
                     if (placingWater) {
@@ -1835,23 +1903,13 @@ export function MapView() {
                     // cursor is — the fast path for sketching a whole
                     // playthrough's worth of pins.
                     e.preventDefault();
-                    const map = clientToMap(e.clientX, e.clientY);
-                    const rect = containerRef.current?.getBoundingClientRect();
-                    if (!map || !rect) return;
-                    setSelectedNodeId(null);
-                    setSelectedFactoryId(null);
-                    setQuickCreate({
-                      screenX: e.clientX - rect.left,
-                      screenY: e.clientY - rect.top,
-                      mapX: map.x,
-                      mapY: map.y,
-                    });
+                    startFactoryPlacement(e.clientX, e.clientY);
                   }}
                 >
                   <img
                     src={mapAsset}
                     alt="Satisfactory map"
-                    className="absolute inset-0 h-full w-full"
+                    className="absolute inset-0 h-full w-full brightness-[.76] saturate-[.85]"
                     draggable={false}
                   />
 
@@ -2020,6 +2078,10 @@ export function MapView() {
                             e.preventDefault();
                             e.stopPropagation();
                             e.currentTarget.focus();
+                            if (placingFactory) {
+                              startFactoryPlacement(e.clientX, e.clientY);
+                              return;
+                            }
                             // Water placement is armed and wins over
                             // whatever's under the cursor — without this,
                             // a node sitting where the player meant to
@@ -2075,7 +2137,7 @@ export function MapView() {
                                 y: fromY + (ev.clientY - startClientY) / scale,
                               });
                             };
-                            const onUp = () => {
+                            const onUp = (ev: MouseEvent) => {
                               detach();
                               if (!armed) {
                                 // Plain click — fall through to existing
@@ -2092,33 +2154,14 @@ export function MapView() {
                                 );
                                 return;
                               }
-                              const targetFactoryId = linkHoverFactoryIdRef.current;
+                              const targetFactoryId =
+                                ev.target instanceof Element
+                                  ? ev.target.closest<HTMLElement>("[data-factory-pin-id]")?.dataset.factoryPinId
+                                  : undefined;
                               setLinkingNode(null);
                               setLinkCursor(null);
                               setLinkHoverFactoryId(null);
-                              if (targetFactoryId) {
-                                // Bind the node to that factory. Unclaimed
-                                // miner nodes take the placement loadout
-                                // (current mark + clock); existing claims
-                                // keep their own miner/clock — coerced
-                                // through the node's allowed list, so a
-                                // stale extractor (Mk2 on an oil node)
-                                // repairs on bind instead of failing the
-                                // server's validation.
-                                const existing = node.claim;
-                                void setClaim.mutateAsync({
-                                  nodeId: node.id,
-                                  minerId: claimDefaultExtractor(
-                                    node,
-                                    existing?.minerId ?? effectiveLoadout.minerId,
-                                  ),
-                                  clockPct:
-                                    existing?.clockPct ??
-                                    defaultClaimClockPct(node, effectiveLoadout),
-                                  factoryId: targetFactoryId,
-                                  notes: existing?.notes ?? null,
-                                });
-                              }
+                              if (targetFactoryId) void assignNodeToFactory(node, targetFactoryId);
                             };
                             const detach = () => {
                               window.removeEventListener("mousemove", onMove);
@@ -2203,6 +2246,8 @@ export function MapView() {
                       <FactoryPin
                         key={f.id}
                         factory={f}
+                        selected={f.id === selectedFactoryId}
+                        acceptingResourceDrop={linkingNode !== null}
                         onOpenPlan={() => openPlanDesigner(f.id)}
                         hasPower={hasPower}
                         unsourcedCount={unsourcedByFactory.get(f.id)?.length ?? 0}
@@ -2395,20 +2440,17 @@ export function MapView() {
               >
                 <QuickCreateFactoryPopover
                   pending={createFactory.isPending}
+                  error={createFactory.isError
+                    ? mapErrorMessage(createFactory.error, "Couldn't place the factory. Try again.")
+                    : null}
                   coordLabel={coordChip(worldX, worldY)}
                   onCreate={(name) => {
                     createFactory.mutate(
-                      { name },
+                      { name, position: { worldX, worldY } },
                       {
                         onSuccess: (factory) => {
-                          void factoryApi
-                            .setPosition({ id: factory.id, worldX, worldY })
-                            .finally(() => factories.refetch());
                           setQuickCreate(null);
-                          // Straight into planning: the designer opens
-                          // with the product picker ready and a
-                          // "Cancel & delete" escape hatch.
-                          openPlanDesigner(factory.id, true);
+                          setSelectedFactoryId(factory.id);
                         },
                       },
                     );
@@ -2586,10 +2628,28 @@ export function MapView() {
             </div>
           )}
 
+          {bindingFeedback && bindingFeedback.playthroughId === playthroughId && (
+            <p
+              role={bindingFeedback.error ? "alert" : "status"}
+              className={`pointer-events-none absolute bottom-3 left-3 z-30 max-w-[calc(100%-1.5rem)] rounded-md border border-border bg-bg-raised px-3 py-2 text-xs shadow-lg ${
+                bindingFeedback.error ? "text-danger" : "text-fg"
+              }`}
+            >
+              {bindingFeedback.message}
+            </p>
+          )}
+
           {selectedFactoryId && (
             <div className="absolute bottom-3 right-3 z-20">
               <FactoryPopover
                 factoryId={selectedFactoryId}
+                routes={(links.data ?? []).filter((link) => (
+                  link.fromFactoryId === selectedFactoryId || link.toFactoryId === selectedFactoryId
+                ))}
+                routeStatus={links.isError ? "error" : links.isPending ? "loading" : "ready"}
+                factoryNames={factoryNameById}
+                onEditRoute={(linkId) => setRouteEditor({ linkId, playthroughId })}
+                onRetryRoutes={() => { void links.refetch(); }}
                 hasPower={(powerGens.data ?? []).some(
                   (g) => g.factoryId === selectedFactoryId,
                 )}
@@ -2649,6 +2709,14 @@ export function MapView() {
           )}
         </div>
       </Card>
+      {routeToEdit && (
+        <LogisticsLinkEditor
+          key={routeToEdit.id}
+          link={routeToEdit}
+          transportOnly
+          onClose={() => setRouteEditor(null)}
+        />
+      )}
     </div>
   );
 }
@@ -2663,6 +2731,8 @@ interface FactoryPinProps {
   unsourcedCount?: number;
   /** True while the user is dragging a node-link towards this pin so we can highlight it as the drop target. */
   linkHover?: boolean;
+  selected: boolean;
+  acceptingResourceDrop: boolean;
   dragging: boolean;
   onDragStart: () => void;
   onDragEnd: (pt: { x: number; y: number }) => void;
@@ -2836,6 +2906,8 @@ function FactoryPin({
   hasPower,
   unsourcedCount = 0,
   linkHover,
+  selected,
+  acceptingResourceDrop,
   onDragStart,
   onDragEnd,
   onClick,
@@ -2873,14 +2945,19 @@ function FactoryPin({
         // without this a dense playthrough's pins outgrow the nodes
         // underneath them at every zoom level except the default one.
         transform: `translate(-50%, -50%) scale(${DEFAULT_SCALE / zoomScale})`,
+        // Nodes win ordinary clicks. During a resource drag the factory
+        // has to receive the drop even if a node is on the same spot.
+        zIndex: acceptingResourceDrop ? 3 : undefined,
       }}
     >
     <button
       type="button"
+      data-factory-pin-id={factory.id}
+      aria-expanded={selected}
       className={`specs-map-pin relative cursor-grab rounded-md border-2 px-2 py-1 text-[11px] font-medium text-fg shadow-sm active:cursor-grabbing ${
         linkHover
           ? "border-success bg-success/30 scale-110"
-          : "border-primary bg-bg-raised/95 hover:bg-bg-raised"
+          : `border-primary bg-bg-raised/95 hover:bg-bg-raised ${selected ? "ring-2 ring-primary ring-offset-2 ring-offset-bg" : ""}`
       }`}
       title={`${factory.name} — click for details, double-click to open the plan, drag to pan the map, Alt/Option-drag to move`}
       onDoubleClick={(e) => {
@@ -2889,6 +2966,9 @@ function FactoryPin({
       }}
       onMouseEnter={onLinkHoverEnter}
       onMouseLeave={onLinkHoverLeave}
+      onClick={(e) => {
+        if (e.detail === 0) onClick();
+      }}
       onMouseDown={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -2985,7 +3065,7 @@ function FactoryPin({
         <span
           aria-label={`${unsourcedCount} unsourced input${unsourcedCount === 1 ? "" : "s"}`}
           title={`${unsourcedCount} input${unsourcedCount === 1 ? "" : "s"} still need a source factory — click the pin to assign`}
-          className="absolute -left-1.5 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center gap-0.5 rounded-full bg-danger px-0.5 text-[9px] font-bold text-white"
+          className="absolute -left-1.5 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center gap-0.5 rounded-full bg-danger px-0.5 text-[9px] font-bold text-on-bright"
         >
           <CircleAlert className="h-2.5 w-2.5" />
           {unsourcedCount}
@@ -2998,6 +3078,7 @@ function FactoryPin({
 
 interface QuickCreateFactoryPopoverProps {
   pending: boolean;
+  error?: string | null;
   /** Where "here" is, formatted the same way every other coordinate
    * readout on the map is (`coordChip`) — siting is the whole point of
    * placing from the map, so this has to be checkable before Create. */
@@ -3006,12 +3087,20 @@ interface QuickCreateFactoryPopoverProps {
   onClose: () => void;
 }
 
+function mapErrorMessage(error: unknown, fallback: string): string {
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+    return error.message;
+  }
+  return fallback;
+}
+
 /** Right-click → name → pin. The fastest path from "a factory goes
  * here" to a pin on the map; planning what it makes can come later.
  * Exported so a regression test can pin the coordinate readout
  * without having to drive a real right-click through the pan/zoom
  * wrapper. */
-export function QuickCreateFactoryPopover({ pending, coordLabel, onCreate, onClose }: QuickCreateFactoryPopoverProps) {
+export function QuickCreateFactoryPopover({ pending, error, coordLabel, onCreate, onClose }: QuickCreateFactoryPopoverProps) {
   const [name, setName] = useState("");
   const valid = name.trim().length > 0;
   return (
@@ -3024,6 +3113,7 @@ export function QuickCreateFactoryPopover({ pending, coordLabel, onCreate, onClo
         <button
           type="button"
           onClick={onClose}
+          disabled={pending}
           aria-label="Close"
           className="rounded p-1 text-fg-muted hover:bg-border hover:text-fg"
         >
@@ -3036,7 +3126,7 @@ export function QuickCreateFactoryPopover({ pending, coordLabel, onCreate, onClo
         onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && valid && !pending) onCreate(name.trim());
-          if (e.key === "Escape") onClose();
+          if (e.key === "Escape" && !pending) onClose();
         }}
         placeholder="Factory name…"
         aria-label="Factory name"
@@ -3048,10 +3138,11 @@ export function QuickCreateFactoryPopover({ pending, coordLabel, onCreate, onClo
           onClick={() => onCreate(name.trim())}
           className="px-2.5 py-1 text-xs"
         >
-          <Workflow className="h-3 w-3" />
-          {pending ? "Creating…" : "Create & plan"}
+          <MapPin className="h-3 w-3" />
+          {pending ? "Placing…" : "Place factory"}
         </Button>
       </div>
+      {error && <p role="alert" className="mt-2 text-xs text-danger">{error}</p>}
     </Card>
   );
 }
@@ -3072,6 +3163,11 @@ export function formatFactoryPopoverSummary(
 
 interface FactoryPopoverProps {
   factoryId: string;
+  routes: LogisticsLink[];
+  routeStatus: "loading" | "error" | "ready";
+  factoryNames: Map<string, string>;
+  onEditRoute: (linkId: string) => void;
+  onRetryRoutes: () => void;
   hasPower?: boolean;
   /** This factory's inputs still waiting on a source — rendered with
       drag handles so the user can drop them on the supplying pin. */
@@ -3096,6 +3192,11 @@ const POPOVER_SIZE_STORAGE = "specs:map:factoryPopoverLarge";
 
 function FactoryPopover({
   factoryId,
+  routes,
+  routeStatus,
+  factoryNames,
+  onEditRoute,
+  onRetryRoutes,
   hasPower,
   unsourcedInputs = [],
   onStartImportDrag,
@@ -3201,6 +3302,12 @@ function FactoryPopover({
           </button>
         </div>
       </div>
+
+      {f?.machineCount === 0 && unusedBindings.length === 0 && (
+        <p className="mt-3 text-xs text-fg-muted">
+          Drag resource nodes onto this factory’s pin to supply it. Open the plan to choose what it makes.
+        </p>
+      )}
 
       {(() => {
         if (!detail.data || !ledger) return null;
@@ -3342,7 +3449,7 @@ function FactoryPopover({
             {unusedBindings.length > 0 && (
               <div className="mt-3 border-t border-border/40 pt-2">
                 <div className="text-[10px] font-semibold uppercase tracking-wide text-fg-muted">
-                  Bound · unused
+                {f?.machineCount === 0 ? "Assigned resources" : "Bound · unused"}
                 </div>
                 <ul className="mt-1 space-y-1 text-[11px]">
                   {unusedBindings.map((u) => (
@@ -3394,6 +3501,23 @@ function FactoryPopover({
         </div>
       )}
 
+      {routes.length > 0 && (
+        <FactoryRoutes
+          factoryId={factoryId}
+          routes={routes}
+          factoryNames={factoryNames}
+          itemNames={itemNames}
+          onEdit={onEditRoute}
+        />
+      )}
+      {routeStatus === "loading" && <p className="mt-3 text-xs text-fg-muted" role="status">Loading routes…</p>}
+      {routeStatus === "error" && (
+        <div className="mt-3 flex items-center justify-between gap-2 text-xs" role="alert">
+          <span className="text-danger">Couldn't load routes.</span>
+          <button type="button" className="font-medium text-primary hover:underline" onClick={onRetryRoutes}>Retry</button>
+        </div>
+      )}
+
       <div className="mt-3 flex items-center justify-end gap-2">
         {hasPower && onEditPower && (
           <Button
@@ -3413,6 +3537,49 @@ function FactoryPopover({
         )}
       </div>
     </Card>
+  );
+}
+
+function FactoryRoutes({ factoryId, routes, factoryNames, itemNames, onEdit }: {
+  factoryId: string;
+  routes: LogisticsLink[];
+  factoryNames: Map<string, string>;
+  itemNames: Map<string, string>;
+  onEdit: (linkId: string) => void;
+}) {
+  const vehicles = useTransportVehicles();
+  const vehicleNames = new Map(vehicles.data?.map((vehicle) => [vehicle.id, vehicle.name]));
+  return (
+    <section aria-label="Factory routes" className="mt-3 border-t border-border/40 pt-2">
+      <h3 className="text-[10px] font-semibold uppercase tracking-wide text-fg-muted">Routes</h3>
+      <ul className="mt-1 max-h-40 space-y-1 overflow-y-auto overscroll-contain text-xs">
+        {routes.map((link) => {
+          const item = itemNames.get(link.itemId) ?? link.itemId;
+          const incoming = link.toFactoryId === factoryId;
+          const otherId = incoming ? link.fromFactoryId : link.toFactoryId;
+          const other = factoryNames.get(otherId) ?? otherId;
+          const plan = parseTransportPlanJson(link.transportPlanJson);
+          const action = plan ? "Edit transport" : "Choose transport";
+          return (
+            <li key={link.id}>
+              <button
+                type="button"
+                aria-label={`${action} for ${item} ${incoming ? "from" : "to"} ${other}`}
+                onClick={() => onEdit(link.id)}
+                className="flex min-h-9 w-full items-center gap-2 rounded-md border border-border/60 px-2 py-1 text-left hover:border-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+              >
+                <Icon itemId={link.itemId} alt="" className="h-4 w-4 shrink-0" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium text-fg">{item} · {num(link.itemsPerMinute)}{link.transportKind === "pipe" ? " m³/min" : "/min"}</span>
+                  <span className="block truncate text-[11px] text-fg-muted">{incoming ? "From" : "To"} {other}{plan && ` · ${summariseSegments(plan, vehicleNames)}`}</span>
+                </span>
+                {plan ? <Pencil className="h-3.5 w-3.5 shrink-0 text-primary" /> : <span className="shrink-0 text-[11px] font-medium text-primary">{action}</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

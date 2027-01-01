@@ -127,6 +127,9 @@ pub fn create_factory(
     input: CreateFactoryInput,
 ) -> AppResult<Factory> {
     validate_factory_name(&input.name)?;
+    if let Some(position) = &input.position {
+        validate_factory_position(position.world_x, position.world_y)?;
+    }
     let db = require_active(&active)?;
     let id = Uuid::new_v4().to_string();
     let now = now_iso();
@@ -139,22 +142,26 @@ pub fn create_factory(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    db.with(|c| {
+    db.with(|c| -> anyhow::Result<Factory> {
+        let tx = c.transaction()?;
         repo::factory_insert(
-            c,
+            &tx,
             &id,
             &trimmed_name,
             trimmed_color.as_deref(),
             trimmed_notes.as_deref(),
             trimmed_icon.as_deref(),
             &now,
-        )
-        .map_err(AppError::from)
-    })?;
-    let factory = db
-        .with(|c| repo::factory_get(c, &id).map_err(AppError::from))?
-        .ok_or_else(|| AppError::Internal("factory disappeared after insert".into()))?;
-    Ok(factory)
+        )?;
+        if let Some(position) = input.position {
+            repo::factory_set_position(&tx, &id, position.world_x, position.world_y, &now)?;
+        }
+        let factory = repo::factory_get(&tx, &id)?
+            .ok_or_else(|| anyhow::anyhow!("factory disappeared after insert"))?;
+        tx.commit()?;
+        Ok(factory)
+    })
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -202,16 +209,21 @@ pub fn list_machine_layouts(
         .collect())
 }
 
+fn validate_factory_position(world_x: f64, world_y: f64) -> AppResult<()> {
+    if !world_x.is_finite() || !world_y.is_finite() {
+        return Err(AppError::Invalid(
+            "world coordinates must be finite numbers".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn set_factory_position(
     active: State<ActivePlaythrough>,
     input: SetFactoryPositionInput,
 ) -> AppResult<Factory> {
-    if !input.world_x.is_finite() || !input.world_y.is_finite() {
-        return Err(AppError::Invalid(
-            "world coordinates must be finite numbers".into(),
-        ));
-    }
+    validate_factory_position(input.world_x, input.world_y)?;
     let db = require_active(&active)?;
     let now = now_iso();
     let affected = db.with(|c| {
@@ -481,6 +493,8 @@ pub fn pop_out_factory(app: AppHandle, factory_id: String) -> AppResult<()> {
     }
     WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
         .title("S.P.E.C.S — Factory")
+        .theme(Some(tauri::Theme::Dark))
+        .background_color(tauri::webview::Color(16, 23, 34, 255))
         .inner_size(1100.0, 800.0)
         .min_inner_size(900.0, 600.0)
         .build()

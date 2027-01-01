@@ -26,8 +26,12 @@ import {
   useSetFactoryIcon,
 } from "../../hooks/useFactories";
 import { useImportFromProducer } from "../../hooks/useImportFromProducer";
+import { useExportOffers } from "../../hooks/useExportOffers";
 import { usePlanDesigner } from "../../hooks/usePlanDesigner";
+import { FactoryFloorView } from "../../floor/FactoryFloorView";
 import { FirstProductModal } from "./FirstProductModal";
+import { FactoryExportRequests } from "./FactoryExportRequests";
+import { ImportFactoryPanel } from "./ImportFactoryPanel";
 import { PlanGraphCanvas } from "./PlanGraphCanvas";
 import { PlanSinkSummary } from "./PlanSinkSummary";
 import { PlanTotals } from "./PlanTotals";
@@ -53,6 +57,7 @@ export interface PlanDesignerViewProps {
       window's own close button is the exit) and no Pop-out button. */
   popped?: boolean;
   onBack: () => void;
+  onFloorDirtyChange?: (dirty: boolean) => void;
   /** Used by first-run cancel — delete the factory and leave. */
   onDeleted: () => void;
 }
@@ -62,7 +67,7 @@ export interface PlanDesignerViewProps {
  * the factory should make, the graph computes itself, and edits
  * auto-save in the background.
  */
-export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDeleted }: PlanDesignerViewProps) {
+export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDeleted, onFloorDirtyChange }: PlanDesignerViewProps) {
   const detail = useFactoryDetail(factoryId);
   const factories = useFactoryList();
   const items = useItems();
@@ -70,12 +75,19 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
   const iconNames = useIconDisplayNames();
   const unlockedAlts = useUnlockedAlts();
   const links = useLogisticsLinks();
-  const designer = usePlanDesigner(factoryId);
   const renameFactory = useRenameFactory();
   const setIcon = useSetFactoryIcon();
   const deleteFactory = useDeleteFactory();
 
-  const [sourcesFor, setSourcesFor] = useState<string | null>(null);
+  const [showFloor, setShowFloor] = useState(false);
+  const [floorVisited, setFloorVisited] = useState(false);
+  const [floorDirty, setFloorDirty] = useState(false);
+  const floorDirtyRef = useRef(false);
+  floorDirtyRef.current = floorDirty;
+  const [sourcePanel, setSourcePanel] = useState<{ mode: "import" | "sources"; itemId: string } | null>(null);
+  const sourcesFor = sourcePanel?.mode === "sources" ? sourcePanel.itemId : null;
+  const importFor = sourcePanel?.mode === "import" ? sourcePanel.itemId : null;
+  const designer = usePlanDesigner(factoryId, importFor);
   // "Skip for now" on the first-product dialog — a power-only factory
   // (a Coal Power Station) has nothing to make, so the empty-plan
   // prompt has to be dismissible without adding a target or deleting
@@ -150,14 +162,42 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
   );
 
   const working = designer.working;
+  const externalSources = working?.imports.filter((source) => source.sourceFactoryId && source.sourceFactoryId !== factoryId) ?? [];
+  const exportOffers = useExportOffers(externalSources.length > 0);
+  const offersByFactory = new Map(exportOffers.data?.map((offer) => [offer.factoryId, offer.products]));
+  const sourceCoverageKey = exportOffers.data && JSON.stringify(externalSources.map((source) => {
+    const product = offersByFactory.get(source.sourceFactoryId ?? "")?.find((p) => p.itemId === source.itemId);
+    return product ? [product.exportIpm, product.drawnIpm] : null;
+  }));
+  const recomputePlan = designer.recompute;
+  useEffect(() => {
+    if (sourceCoverageKey) recomputePlan();
+  }, [sourceCoverageKey, recomputePlan]);
   const graph = designer.compute?.kind === "ok" ? designer.compute.graph : null;
   const computeError = designer.compute?.kind === "err" ? designer.compute.error : null;
+  const lastFloorGraph = useRef(graph);
+  useEffect(() => {
+    if (graph) lastFloorGraph.current = graph;
+  }, [graph]);
+  const floorGraph = graph ?? lastFloorGraph.current;
   // Targets are what makes a plan a plan — a factory with products to
   // build has one to re-solve whether or not any recipe was ever
   // recorded against it. Counting recipes instead reads as "nothing
   // planned here" on a factory whose plan predates those being saved,
   // which is exactly the plan most in need of the button.
   const hasPlan = (working?.targets.length ?? 0) > 0;
+  const showFirstProduct = working !== null && !hasPlan && !firstProductSkipped;
+  const preparingFirstGraph = designer.computing && graph?.nodes.length === 0;
+  const exportRequests = links.data?.some((link) => link.fromFactoryId === factoryId) ? (
+    <FactoryExportRequests
+      factoryId={factoryId}
+      links={links.data}
+      itemNames={itemNames}
+      factoryNames={factoryNames}
+      targets={working?.targets ?? []}
+      onSetExport={designer.setTargetExport}
+    />
+  ) : null;
 
   useEffect(() => {
     if (hasPlan) setFirstProductSkipped(false);
@@ -179,10 +219,12 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
   // Per-item local share for the sources panel: the recipe node's
   // output when the item is mixed, the full demand when pure local.
   const localIpmFor = (itemId: string): number => {
-    const recipeNode = graph?.nodes.find(
-      (n) => n.kind === "recipe" && n.itemId === itemId,
+    const localNode = graph?.nodes.find(
+      (n) => (n.kind === "recipe" || n.kind === "raw") && n.itemId === itemId,
     );
-    return recipeNode && recipeNode.kind === "recipe" ? recipeNode.outputIpm : 0;
+    if (localNode?.kind === "recipe") return localNode.outputIpm;
+    if (localNode?.kind === "raw") return localNode.ipm;
+    return 0;
   };
   const importNodeFor = (itemId: string) => {
     const node = graph?.nodes.find((n) => n.kind === "import" && n.itemId === itemId);
@@ -194,6 +236,15 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
     importNodeFor(itemId)?.allocations ?? [];
   const unassignedIpmFor = (itemId: string): number =>
     importNodeFor(itemId)?.unassignedIpm ?? 0;
+  const savedRequestsFor = (itemId: string) => {
+    const requests = new Map<string, number>();
+    for (const link of links.data ?? []) {
+      if (link.toFactoryId === factoryId && link.itemId === itemId) {
+        requests.set(link.fromFactoryId, (requests.get(link.fromFactoryId) ?? 0) + link.itemsPerMinute);
+      }
+    }
+    return requests;
+  };
 
   // Factories that draw from this one — the consequences list for the
   // delete confirmation.
@@ -245,24 +296,25 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
   }, [leftPanel]);
 
   const handleBack = () => {
+    if (floorDirty) { setShowFloor(true); return; }
     // Leaving never loses work: flush any pending edits first.
     void designer.flush().finally(onBack);
   };
 
-  // In a pop-out window the Back button is hidden, so the OS close button is
-  // the only exit — and plan saves are debounced. Intercept the close, flush
-  // pending edits, then destroy the window so a quick edit-then-close can't
-  // drop the change. `flushRef` keeps the handler pinned to the latest flush
-  // without re-registering the listener every render.
+  // Keep either window open until its floor draft is saved or discarded.
+  // A clean main window closes normally. A pop-out also flushes debounced
+  // plan edits because it has no Back button.
   const flushRef = useRef(designer.flush);
   flushRef.current = designer.flush;
   useEffect(() => {
-    if (!popped) return;
     const win = getCurrentWebviewWindow();
     let unlisten: (() => void) | undefined;
+    let disposed = false;
     void win
       .onCloseRequested(async (event) => {
+        if (!popped && !floorDirtyRef.current) return;
         event.preventDefault();
+        if (floorDirtyRef.current) { setShowFloor(true); return; }
         try {
           await flushRef.current();
         } finally {
@@ -270,9 +322,10 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
         }
       })
       .then((u) => {
-        unlisten = u;
+        if (disposed) u();
+        else unlisten = u;
       });
-    return () => unlisten?.();
+    return () => { disposed = true; unlisten?.(); };
   }, [popped]);
 
   const factoryName = detail.data?.factory.name ?? "…";
@@ -286,6 +339,22 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
     designer.setRecipeOverrides({});
     setConfirmReoptimize(false);
   };
+
+  const planViewControls = (graph?.nodes.length || (floorVisited && floorGraph)) && (
+    <div role="group" aria-label="Factory plan view"
+      className={showFloor ? "ml-auto flex gap-1 rounded-xl border border-border bg-bg-raised p-1"
+        : "flex gap-1 border-b border-border bg-bg-raised px-4 py-1"}>
+      <Button type="button" variant="ghost" aria-pressed={!showFloor}
+        className={!showFloor ? "bg-primary/15" : ""} onClick={() => setShowFloor(false)}>Flow</Button>
+      <Button type="button" variant="ghost" aria-pressed={showFloor}
+        className={showFloor ? "bg-primary/15" : ""} onClick={() => {
+          setFloorVisited(true);
+          setShowFloor(true);
+          setSourcePanel(null);
+          setLeftPanel(null);
+        }}>Factory floor</Button>
+    </div>
+  );
 
   return (
     <div className="flex h-full flex-col">
@@ -350,9 +419,10 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
             <Pencil className="h-3.5 w-3.5 text-fg-muted opacity-0 group-hover:opacity-100" />
           </button>
         )}
-        <span className="text-sm text-fg-muted">Production plan</span>
+        <span className="text-sm text-fg-muted">{showFloor ? "Layout workspace" : "Production plan"}</span>
+        {showFloor && planViewControls}
 
-        <div className="ml-auto flex items-center gap-3 text-sm tabular-nums text-fg-muted">
+        <div className={showFloor ? "hidden" : "ml-auto flex items-center gap-3 text-sm tabular-nums text-fg-muted"}>
           {working && (
             <button
               type="button"
@@ -511,7 +581,7 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
         </div>
       )}
 
-      <div className="flex flex-col gap-2 border-b border-border px-4 py-3">
+      <div className={showFloor ? "hidden" : "flex flex-col gap-2 border-b border-border px-4 py-3"}>
         {working ? (
           <PlanTargetsBar
             targets={working.targets}
@@ -544,18 +614,22 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
         {graph && <PlanSinkSummary graph={graph} />}
         {graph && <PlanWarningsBanner warnings={graph.warnings} onRaiseRate={designer.setTargetIpm} />}
         {graph && <UncollectedAltsBanner names={graph.uncollectedAlts} />}
+        {!showFirstProduct && exportRequests}
       </div>
 
+      {!showFloor && planViewControls}
       <div className="relative min-h-0 flex-1">
-        {working && working.targets.length === 0 && !firstProductSkipped ? (
+        {showFirstProduct ? (
           <FirstProductModal
             factoryName={factoryName}
+            exportRequests={exportRequests}
             firstRun={firstRun ?? false}
             onConfirm={(itemId, ipm) => designer.addTarget(itemId, ipm)}
             onDeleteFactory={() => deleteFactory.mutate(factoryId, { onSuccess: onDeleted })}
             onSkip={() => setFirstProductSkipped(true)}
           />
-        ) : graph ? (
+        ) : graph && !preparingFirstGraph ? (
+          <div hidden={showFloor} className="h-full">
           <PlanGraphCanvas
             factoryId={factoryId}
             graph={graph}
@@ -567,7 +641,8 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
             exportByItem={exportByItem}
             localItems={localItems}
             onSwapRecipe={designer.setRecipeOverride}
-            onOpenSources={setSourcesFor}
+            onOpenSources={(itemId) => setSourcePanel({ mode: "sources", itemId })}
+            onChooseImport={(itemId) => setSourcePanel({ mode: "import", itemId })}
             onStartExport={(itemId, ipm) => {
               designer.addTarget(itemId, ipm);
               designer.setTargetExport(itemId, ipm);
@@ -577,8 +652,9 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
             importPendingItemIds={importFromProducer.pendingItemIds}
             onImportFromProducer={importFromProducer.importFromProducer}
           />
+          </div>
         ) : (
-          <div className="flex h-full items-center justify-center text-sm text-fg-muted">
+          <div role="status" className="flex h-full items-center justify-center text-sm text-fg-muted">
             {designer.planQuery.isError
               ? "Couldn't load this factory's plan."
               : computeError
@@ -587,7 +663,31 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
           </div>
         )}
 
-        {leftPanel && (
+        {floorVisited && floorGraph && (
+          <div hidden={!showFloor} className={`absolute inset-0 z-20 min-h-0 ${showFloor ? "flex flex-col" : "hidden"}`}>
+            {!graph && <p role="status" className="border-b border-border bg-bg-raised px-4 py-2 text-xs text-fg-muted">
+              Showing the last computed floor. Open Flow to see the current plan status.
+            </p>}
+            <div className="min-h-0 flex-1">
+              <FactoryFloorView
+                key={factoryId}
+                factoryId={factoryId}
+                playthroughId={playthrough.data?.id}
+                currentTier={currentTier}
+                graph={floorGraph}
+                worldX={detail.data?.factory.worldX}
+                worldY={detail.data?.factory.worldY}
+                onDirtyChange={(dirty) => {
+                  floorDirtyRef.current = dirty;
+                  setFloorDirty(dirty);
+                  onFloorDirtyChange?.(dirty);
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {leftPanel && !showFloor && (
           <div className="absolute left-3 top-3 bottom-3 z-30">
             {/* A floating panel over the canvas is a dialog in every way
                 that matters to a keyboard or screen-reader user, so it
@@ -666,6 +766,35 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
           </div>
         )}
 
+        {importFor && working && (
+          <div className="absolute right-3 top-3 bottom-3 z-30">
+            <ImportFactoryPanel
+              key={importFor}
+              factoryId={factoryId}
+              itemId={importFor}
+              itemName={itemNames.get(importFor) ?? importFor}
+              requestedIpm={designer.fullImportPreview.isSuccess ? designer.fullImportPreview.data : null}
+              previewPending={designer.fullImportPreview.isFetching}
+              previewFailed={designer.fullImportPreview.isError}
+              onRetryPreview={() => { void designer.fullImportPreview.refetch(); }}
+              factories={allFactories}
+              links={links.data ?? []}
+              onRequest={designer.importEntireInput}
+              onComplete={() => {
+                setSourcePanel((current) => current?.mode === "import" && current.itemId === importFor
+                  ? { mode: "sources", itemId: importFor }
+                  : current);
+              }}
+              onRaised={(result) => {
+                setRaiseLog((prev) => [...prev, result]);
+                designer.recompute();
+              }}
+              onManageSources={() => setSourcePanel({ mode: "sources", itemId: importFor })}
+              onClose={() => setSourcePanel(null)}
+            />
+          </div>
+        )}
+
         {sourcesFor && working && (
           <div className="absolute right-3 top-3 bottom-3 z-30">
             <SourcesPanel
@@ -677,6 +806,7 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
               totalIpm={totalIpmFor(sourcesFor)}
               allocations={allocationsFor(sourcesFor)}
               unassignedIpm={unassignedIpmFor(sourcesFor)}
+              savedRequests={savedRequestsFor(sourcesFor)}
               factoryNames={factoryNames}
               allFactories={allFactories}
               raiseLog={raiseLog}
@@ -697,7 +827,7 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
               onRemoveLocal={designer.removeLocalSource}
               onSetCap={designer.setImportCap}
               onSetSource={designer.setImportSource}
-              onClose={() => setSourcesFor(null)}
+              onClose={() => setSourcePanel(null)}
             />
           </div>
         )}

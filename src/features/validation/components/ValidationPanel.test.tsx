@@ -249,6 +249,35 @@ describe("<ValidationPanel />", () => {
     expect(screen.getByText("Crystal Computer")).toBeInTheDocument();
   });
 
+  it("shows the belt trunk and how to return the feedback lane", async () => {
+    vi.spyOn(validationApi, "validate").mockResolvedValue({
+      ...cleanReport,
+      findings: [{
+        severity: "info",
+        category: "capacity",
+        kind: "exportSplitLayout",
+        factoryId: "f1",
+        factoryName: "Frame factory",
+        itemName: "Heavy Modular Frame",
+        outlets: [{ name: "Control unit factory", ipm: 2 }, { name: "Local use", ipm: 3 }],
+        layout: {
+          splitterStages: [2, 3],
+          outletLanes: [2, 3],
+          trunkIpm: 6,
+          feedbackLanes: 1,
+          feedbackIpm: 1,
+          beltMark: 1,
+        },
+      }],
+    });
+    renderWithProviders(<ValidationPanel onClose={() => {}} />);
+
+    const layout = await screen.findByText(/uses a Mk.1 trunk at 6\/min/);
+    expect(layout).toHaveTextContent("2 to Control unit factory (2/min), 3 to Local use (3/min)");
+    expect(layout).toHaveTextContent("Merge 1 lane back into the trunk before the first splitter (1/min).");
+    expect(screen.getByText("0 warnings")).toBeInTheDocument();
+  });
+
   it("deep-links a tier finding to its factory's plan and closes the panel", async () => {
     vi.spyOn(validationApi, "validate").mockResolvedValue(messyReport);
     const onClose = vi.fn();

@@ -106,7 +106,7 @@ export function ConfirmDeleteButton({
         title={armed ? undefined : `${label} — click again to confirm`}
         className={
           armed
-            ? "inline-flex items-center gap-1 rounded-md bg-danger px-2 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+            ? "inline-flex items-center gap-1 rounded-md bg-danger px-2 py-1 text-xs font-medium text-on-bright hover:opacity-90 disabled:opacity-50"
             : "rounded-md p-1.5 text-fg-muted hover:bg-danger/20 hover:text-danger disabled:opacity-50"
         }
       >

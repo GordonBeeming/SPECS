@@ -1,6 +1,6 @@
 //! Tauri command surface for the power slice.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use tauri::State;
 use time::OffsetDateTime;
@@ -11,6 +11,7 @@ use crate::features::factory::commands::compose_ledger_with_supply;
 use crate::features::factory::repo as factory_repo;
 use crate::features::playthrough::state::ActivePlaythrough;
 use crate::features::resource_nodes::repo as nodes_repo;
+use crate::shared::db::playthrough_db::PlaythroughDb;
 use crate::shared::error::{AppError, AppResult};
 use crate::shared::gamedata::GameData;
 
@@ -78,6 +79,26 @@ fn lookup_generator_and_fuel<'a>(
             ))
         })?;
     Ok((gen, fuel))
+}
+
+/// Fuel and supplemental inputs for generators placed through the power plan.
+/// Generators stored as factory machines already contribute to the recipe ledger.
+pub(crate) fn placed_generator_fuel_by_factory(
+    db: &PlaythroughDb,
+    game_data: &GameData,
+) -> AppResult<HashMap<String, HashMap<String, f32>>> {
+    let generators = db.with(|conn| repo::power_gens_all(conn).map_err(AppError::from))?;
+    let mut fuel_draws: HashMap<String, HashMap<String, f32>> = HashMap::new();
+    for generator in generators {
+        let (_, fuel) =
+            lookup_generator_and_fuel(game_data, &generator.generator_id, &generator.fuel_item_id)?;
+        let (main, supplemental) = generator_fuel_flows(fuel, generator.count, generator.clock_pct);
+        let totals = fuel_draws.entry(generator.factory_id).or_default();
+        for (item_id, ipm) in std::iter::once(main).chain(supplemental) {
+            *totals.entry(item_id).or_default() += ipm;
+        }
+    }
+    Ok(fuel_draws)
 }
 
 #[tauri::command]
@@ -298,6 +319,7 @@ pub(crate) fn power_balance_with_supply(
 
     let mut generated_mw = 0.0_f32;
     let mut fuel_totals: BTreeMap<String, f32> = BTreeMap::new();
+    let mut placed_fuel = BTreeMap::new();
     let mut byproduct_totals: BTreeMap<String, f32> = BTreeMap::new();
 
     // A nuclear waste recipe is materialized as an ordinary
@@ -310,18 +332,9 @@ pub(crate) fn power_balance_with_supply(
     // and the only way to see them was to re-declare the same physical
     // plant as a manual `power_gen` row — double-counting it.
     //
-    // Fuel and byproduct flows are credited here too, the same as
-    // generation. This does not double-count `consumed_mw`: that's a
-    // single MW scalar from `compose_ledger_with_supply`, not a sum of
-    // these per-item totals, so the two never touch. The one thing this
-    // does duplicate is *display*, not counting — the factory's own
-    // ledger table already lists the fuel rod and waste as the recipe's
-    // ordinary inputs/outputs, and the Power view's fuel/byproduct cards
-    // now show the same fact from a different angle (what this factory
-    // draws from and emits into the grid). Showing the same real number
-    // on two screens for two different questions is fine; the failure
-    // mode this avoids is a plant reading 1,250 MW generated with an
-    // empty fuel-demand card, which is what a reader distrusts.
+    // The Power view displays every generator's fuel and waste. Validation
+    // also reads the machine ledger, so keep the separately placed draw
+    // identifiable to avoid counting recipe inputs twice.
     for m in &machines {
         let Some(gen) = game_data.generator(&m.building_id) else {
             continue;
@@ -356,26 +369,33 @@ pub(crate) fn power_balance_with_supply(
         let (gen, fuel) =
             lookup_generator_and_fuel(game_data, &g.generator_id, &g.fuel_item_id)?;
         generated_mw += generator_power_mw(gen, fuel, g.count, g.clock_pct);
-        let (main, supp) = generator_fuel_flows(fuel, g.count, g.clock_pct);
-        *fuel_totals.entry(main.0).or_insert(0.0) += main.1;
-        if let Some((id, rate)) = supp {
-            *fuel_totals.entry(id).or_insert(0.0) += rate;
+        let (main, supplemental) = generator_fuel_flows(fuel, g.count, g.clock_pct);
+        for (item_id, rate) in std::iter::once(main).chain(supplemental) {
+            *fuel_totals.entry(item_id.clone()).or_default() += rate;
+            *placed_fuel.entry(item_id).or_default() += rate;
         }
         if let Some((id, rate)) = generator_byproduct_flow(fuel, g.count, g.clock_pct) {
             *byproduct_totals.entry(id).or_insert(0.0) += rate;
         }
     }
 
-    let to_flows = |totals: BTreeMap<String, f32>| -> Vec<PowerFuelFlow> {
+    let to_flows = |totals: BTreeMap<String, f32>, placed: &BTreeMap<String, f32>| {
         totals
             .into_iter()
             .filter(|(_, v)| *v > 0.0)
             .map(|(item_id, per_minute)| {
+                let placed_per_minute = placed.get(&item_id).copied().unwrap_or_default();
                 let (item_name, is_fluid) = game_data
                     .item(&item_id)
                     .map(|it| (it.name.clone(), it.is_fluid))
                     .unwrap_or((item_id.clone(), false));
-                PowerFuelFlow { item_id, item_name, is_fluid, per_minute }
+                PowerFuelFlow {
+                    item_id,
+                    item_name,
+                    is_fluid,
+                    per_minute,
+                    placed_per_minute,
+                }
             })
             .collect()
     };
@@ -385,8 +405,8 @@ pub(crate) fn power_balance_with_supply(
         generated_mw,
         consumed_mw,
         net_mw: generated_mw - consumed_mw,
-        fuel_flows: to_flows(fuel_totals),
-        byproduct_flows: to_flows(byproduct_totals),
+        fuel_flows: to_flows(fuel_totals, &placed_fuel),
+        byproduct_flows: to_flows(byproduct_totals, &BTreeMap::new()),
     })
 }
 

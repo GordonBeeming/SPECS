@@ -129,7 +129,8 @@ pub struct CreateLogisticsLinkInput {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateLogisticsLinkInput {
     pub id: String,
-    pub items_per_minute: f32,
+    /// Omit the rate when editing transport for a route owned by a production plan.
+    pub items_per_minute: Option<f32>,
     pub transport_kind: TransportKind,
     pub transport_plan_json: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

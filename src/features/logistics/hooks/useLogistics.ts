@@ -54,6 +54,7 @@ export function usePlanLogistics(input: PlanInput | null) {
         input?.distanceM ?? null,
       ),
       playthrough.data?.id ?? null,
+      playthrough.data?.currentTier ?? null,
     ] as const,
     queryFn: () => logisticsApi.plan(input!),
     enabled: !!input && !!playthrough.data && input.itemsPerMinute > 0,
@@ -66,6 +67,8 @@ export function usePlanLogistics(input: PlanInput | null) {
 
 function invalidateAll(client: ReturnType<typeof useQueryClient>, id?: string) {
   client.invalidateQueries({ queryKey: queryKeys.logistics.list });
+  client.invalidateQueries({ queryKey: queryKeys.validation.sweep });
+  client.invalidateQueries({ queryKey: queryKeys.factory.exportOffers });
   if (id) {
     client.invalidateQueries({ queryKey: queryKeys.logistics.detail(id) });
   }

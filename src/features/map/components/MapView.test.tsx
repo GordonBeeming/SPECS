@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -16,6 +16,7 @@ import type {
   WaterExtractorGroup,
 } from "@/features/resources/types";
 import { logisticsApi } from "@/features/logistics/api";
+import type { LogisticsLink, TransportPlan } from "@/features/logistics/types";
 import { powerApi } from "@/features/power/api";
 import { plannerApi } from "@/features/planner/api";
 import { libraryApi } from "@/features/library/api";
@@ -1350,6 +1351,42 @@ describe("<QuickCreateFactoryPopover /> — siting before committing", () => {
   });
 });
 
+describe("<MapView /> — placing a factory before planning", () => {
+  beforeEach(() => mockClaimFlowApis([ironNode]));
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useNavStore.setState({ pendingFactoryId: null, pendingRoute: null });
+    localStorage.clear();
+  });
+
+  it("creates the pin at the chosen coordinates and keeps the map open for inputs", async () => {
+    const newFactory = { ...factory, id: "placed", name: "Plate Works" };
+    vi.mocked(factoryApi.list).mockResolvedValueOnce([]).mockResolvedValue([newFactory]);
+    vi.mocked(factoryApi.detail).mockResolvedValue({
+      factory: newFactory,
+      machines: [],
+      ledger: { factoryId: newFactory.id, flows: [], powerMw: 0 },
+    });
+    const create = vi.spyOn(factoryApi, "create").mockResolvedValue(newFactory);
+    renderWithProviders(<MapView />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Place a factory" }));
+    fireEvent.click(screen.getByAltText("Satisfactory map"), { clientX: 120, clientY: 140 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Factory name" }), { target: { value: "Plate Works" } });
+    fireEvent.click(screen.getByRole("button", { name: "Place factory" }));
+
+    expect(await screen.findByText(/drag resource nodes onto this factory/i)).toBeVisible();
+    expect(create).toHaveBeenCalledWith({ name: "Plate Works", position: {
+      worldX: expect.any(Number), worldY: expect.any(Number),
+    } });
+    expect(screen.getByTitle(/Plate Works — click for details/i)).toHaveAttribute("aria-expanded", "true");
+    expect(useNavStore.getState().pendingRoute).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open plan" }));
+    expect(useNavStore.getState().pendingRoute).toBe("plan");
+    expect(useNavStore.getState().pendingFactoryId).toBe("placed");
+  });
+});
+
 const ironItem = {
   id: "Desc_OreIron_C",
   name: "Iron Ore",
@@ -1418,6 +1455,86 @@ function mockClaimFlowApis(nodes: ResourceNodeRow[]) {
   vi.spyOn(libraryApi, "extractedResources").mockResolvedValue(["Desc_OreIron_C"]);
   vi.spyOn(validationApi, "validate").mockResolvedValue(cleanValidationReport);
 }
+
+describe("<MapView /> — transport for a selected factory", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it("opens and saves the selected route's transport without editing its planned rate", async () => {
+    mockClaimFlowApis([]);
+    vi.spyOn(factoryApi, "list").mockResolvedValue([
+      factory,
+      { ...factory, id: "mine", name: "Coal Mine", worldX: 20000 },
+      { ...factory, id: "mill", name: "Steel Mill", worldY: 30000 },
+      { ...factory, id: "depot", name: "Depot", worldX: 40000 },
+    ]);
+    vi.spyOn(libraryApi, "transportVehicles").mockResolvedValue([]);
+    const makeLink = (id: string, fromFactoryId: string, toFactoryId: string): LogisticsLink => ({
+      id,
+      fromFactoryId,
+      toFactoryId,
+      itemId: ironItem.id,
+      itemsPerMinute: 45,
+      transportKind: "belt",
+      transportPlanJson: "null",
+      createdAt: factory.createdAt,
+      updatedAt: factory.updatedAt,
+    });
+    const incoming = makeLink("incoming", "mine", factory.id);
+    const outgoing = makeLink("outgoing", factory.id, "mill");
+    const unrelated = makeLink("unrelated", "depot", "mill");
+    let routes = [incoming, outgoing, unrelated];
+    vi.spyOn(logisticsApi, "list").mockImplementation(async () => routes);
+    const belt: TransportPlan = {
+      kind: "belt",
+      segments: [{ mark: 1, count: 1, perUnitCapacity: 60, unlockTier: 0 }],
+      totalCapacityPerMinute: 60,
+      utilisationPct: 75,
+      minUnlockTier: 0,
+      locked: false,
+    };
+    vi.spyOn(logisticsApi, "plan").mockResolvedValue([belt]);
+    const update = vi.spyOn(logisticsApi, "update").mockImplementation(async (input) => {
+      const saved = { ...incoming, transportKind: input.transportKind, transportPlanJson: input.transportPlanJson };
+      routes = [saved, outgoing, unrelated];
+      return saved;
+    });
+
+    const user = userEvent.setup();
+    renderWithProviders(<MapView />);
+    const pin = await screen.findByTitle(/^Iron Works — click for details/);
+    await user.click(pin);
+    const routeList = await screen.findByRole("region", { name: "Factory routes" });
+    const inbound = within(routeList).getByRole("button", { name: "Choose transport for Iron Ore from Coal Mine" });
+    expect(within(routeList).getByRole("button", { name: "Choose transport for Iron Ore to Steel Mill" })).toBeInTheDocument();
+    expect(within(routeList).queryByText(/Depot/)).not.toBeInTheDocument();
+
+    await user.click(inbound);
+    const dialog = await screen.findByRole("dialog", { name: "Choose route transport" });
+    const throughput = within(dialog).getByRole("spinbutton", { name: /throughput/i });
+    expect(throughput).toHaveAttribute("readonly");
+    expect(throughput).toHaveValue(45);
+    expect(within(dialog).getByRole("combobox", { name: /from factory/i })).toBeDisabled();
+    expect(within(dialog).getByRole("combobox", { name: /to factory/i })).toBeDisabled();
+    expect(within(dialog).getByRole("combobox", { name: /^item$/i })).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(dialog).not.toBeInTheDocument();
+    expect(pin).toHaveAttribute("aria-expanded", "true");
+    expect(inbound).toHaveFocus();
+
+    await user.click(inbound);
+    await user.click(await screen.findByRole("radio", { name: "1× Mk1 belts" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    const edited = await screen.findByRole("button", { name: "Edit transport for Iron Ore from Coal Mine" });
+    expect(edited).toHaveTextContent("1× Mk1 belts");
+    expect(update).toHaveBeenCalledOnce();
+    const [request] = update.mock.calls[0];
+    expect(request).toMatchObject({ id: "incoming", transportKind: "belt" });
+    expect(request).not.toHaveProperty("itemsPerMinute");
+  });
+});
 
 describe("<MapView /> — the claim popup's factory default", () => {
   beforeEach(() => mockClaimFlowApis([nearIronNode, farIronNode]));
@@ -2117,8 +2234,9 @@ describe("<MapView /> — the tooltip's rate is the rate the advertised gesture 
 
     fireEvent.mouseDown(marker, { clientX: 100, clientY: 100 });
     fireEvent.mouseMove(window, { clientX: 200, clientY: 200 });
+    expect(Number(pin.parentElement?.style.zIndex)).toBeGreaterThan(Number(marker.parentElement?.style.zIndex));
     fireEvent.mouseEnter(pin);
-    fireEvent.mouseUp(window, { clientX: 200, clientY: 200 });
+    fireEvent.mouseUp(pin, { clientX: 200, clientY: 200 });
 
     await waitFor(() =>
       expect(setClaimSpy).toHaveBeenCalledWith(
@@ -2130,6 +2248,22 @@ describe("<MapView /> — the tooltip's rate is the rate the advertised gesture 
         }),
       ),
     );
+    expect(await screen.findByText("Crude Oil assigned to Iron Works.")).toBeVisible();
+  });
+
+  it("does not bind after releasing the node outside a factory pin", async () => {
+    const setClaim = vi.spyOn(resourcesApi, "setClaim").mockResolvedValue(undefined);
+    renderWithProviders(<MapView />);
+    const marker = await screen.findByTitle(/Well satellite/);
+    const pin = await screen.findByTitle(/Iron Works — click for details/i);
+
+    fireEvent.mouseDown(marker, { clientX: 100, clientY: 100 });
+    fireEvent.mouseMove(window, { clientX: 200, clientY: 200 });
+    fireEvent.mouseEnter(pin);
+    fireEvent.mouseUp(screen.getByAltText("Satisfactory map"), { clientX: 210, clientY: 210 });
+
+    await act(async () => {});
+    expect(setClaim).not.toHaveBeenCalled();
   });
 });
 
@@ -2646,7 +2780,7 @@ describe("<MapView /> — a drag interrupted by unmount", () => {
     fireEvent.mouseEnter(pin);
     // Sanity: the drop target really is armed, so the only reason the
     // mouseup below writes nothing is the cleanup under test.
-    fireEvent.mouseUp(window, { clientX: 200, clientY: 200 });
+    fireEvent.mouseUp(pin, { clientX: 200, clientY: 200 });
     // The mutation reaches the api in a microtask, so a synchronous
     // assertion here would hold whether or not the drop committed —
     // which is exactly how the negative case below could pass
@@ -2658,7 +2792,12 @@ describe("<MapView /> — a drag interrupted by unmount", () => {
     fireEvent.mouseMove(window, { clientX: 200, clientY: 200 });
     fireEvent.mouseEnter(pin);
     unmount();
-    fireEvent.mouseUp(window, { clientX: 200, clientY: 200 });
+    document.body.append(pin);
+    try {
+      fireEvent.mouseUp(pin, { clientX: 200, clientY: 200 });
+    } finally {
+      pin.remove();
+    }
 
     // Same microtask budget the positive case needed before it could
     // be seen.

@@ -75,54 +75,35 @@ function renderModal() {
 }
 
 describe("<FirstProductModal />", () => {
-  it("commits a fractional rate — 2.5/min Computers is an ordinary target", async () => {
-    // The reported bug: `step="1"` failed native constraint validation,
-    // so the browser cancelled the submit and OK looked broken.
+  it("starts the graph as soon as a product is selected, at its per-machine rate", async () => {
     const user = userEvent.setup();
     const { onConfirm } = renderModal();
-    await user.click(await screen.findByRole("combobox"));
+    await user.click(await screen.findByRole("combobox", { name: "Product" }));
     await user.click(await screen.findByRole("option", { name: /Computer/ }));
-    const rate = screen.getByLabelText("Items per minute");
-    fireEvent.change(rate, { target: { value: "2.5" } });
-    expect(rate).toBeValid();
-    await user.click(screen.getByRole("button", { name: "OK" }));
-    expect(onConfirm).toHaveBeenCalledWith("Desc_Computer_C", 2.5);
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith("Desc_Computer_C", 2.5);
   });
 
-  it("defaults the rate to the picked item's own recipe, not a flat 60", async () => {
-    // 60/min Computers is 24 machines nobody asked for.
+  it("lets a player search and choose a product with the keyboard", async () => {
     const user = userEvent.setup();
-    renderModal();
-    await user.click(await screen.findByRole("combobox"));
+    const { onConfirm } = renderModal();
+    const product = await screen.findByRole("combobox", { name: "Product" });
+    await user.type(product, "Cable");
+    expect(onConfirm).not.toHaveBeenCalled();
+    await screen.findByRole("option", { name: /Cable/ });
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith("Desc_Cable_C", 30);
+  });
+
+  it("retries a catalog read before accepting a product", async () => {
+    const user = userEvent.setup();
+    vi.mocked(libraryApi.recipes).mockRejectedValueOnce(new Error("Catalog unavailable"));
+    const { onConfirm } = renderModal();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/couldn’t load the product catalog/i);
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await user.click(await screen.findByRole("combobox", { name: "Product" }));
     await user.click(await screen.findByRole("option", { name: /Computer/ }));
-    expect(screen.getByLabelText("Items per minute")).toHaveValue(2.5);
-  });
-
-  it("explains a refusal instead of silently not closing", async () => {
-    const user = userEvent.setup();
-    const { onConfirm } = renderModal();
-    await user.click(await screen.findByRole("combobox"));
-    await user.click(await screen.findByRole("option", { name: /Cable/ }));
-    fireEvent.change(screen.getByLabelText("Items per minute"), { target: { value: "0" } });
-    await user.click(screen.getByRole("button", { name: "OK" }));
-    expect(onConfirm).not.toHaveBeenCalled();
-    expect(await screen.findByRole("alert")).toHaveTextContent(/rate greater than 0/i);
-  });
-
-  it("says 'Pick a product first' right next to OK, not centered mid-card", async () => {
-    // The message used to land between the rate row and the buttons,
-    // and OK's own state never changed, so it read as inert. The fix
-    // moves the message, not the layout it sat in.
-    const user = userEvent.setup();
-    const { onConfirm } = renderModal();
-    const ok = screen.getByRole("button", { name: "OK" });
-    await user.click(ok);
-    expect(onConfirm).not.toHaveBeenCalled();
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(/pick a product first/i);
-    // Same immediate container as OK — not a paragraph spanning the
-    // card above the button row.
-    expect(alert.parentElement).toBe(ok.parentElement);
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith("Desc_Computer_C", 2.5);
   });
 
   it("is a real modal — aria-modal, fixed above the whole app shell, and Escape keeps the factory instead of deleting it", async () => {
@@ -139,46 +120,6 @@ describe("<FirstProductModal />", () => {
     expect(onSkip).toHaveBeenCalledTimes(1);
     expect(onDeleteFactory).not.toHaveBeenCalled();
     expect(onConfirm).not.toHaveBeenCalled();
-  });
-
-  it("commits on Enter from the rate field, the way it did as a form", async () => {
-    // The action buttons live in Dialog's footer, outside this card's
-    // own subtree, so there is no form element that could reach its
-    // submit button. Enter has to be handled directly or the keyboard
-    // path is gone: pick a product, type a rate, press Enter.
-    const user = userEvent.setup();
-    const { onConfirm } = renderModal();
-    await user.click(await screen.findByRole("combobox"));
-    await user.click(await screen.findByRole("option", { name: /Computer/ }));
-    const rate = screen.getByLabelText("Items per minute");
-    fireEvent.change(rate, { target: { value: "2.5" } });
-    fireEvent.keyDown(rate, { key: "Enter" });
-    expect(onConfirm).toHaveBeenCalledWith("Desc_Computer_C", 2.5);
-  });
-
-  it("leaves an Enter that something else already handled alone", async () => {
-    // The control that makes the naive version wrong. The product
-    // picker takes Enter to choose an option and marks it handled, and
-    // an Enter that selected a product must not also commit the dialog
-    // behind it. Simulated by a descendant that consumes the key during
-    // dispatch, which is what Headless UI does — a `defaultPrevented`
-    // passed to `fireEvent` would not, since it is read-only.
-    const user = userEvent.setup();
-    const { onConfirm } = renderModal();
-    await user.click(await screen.findByRole("combobox"));
-    await user.click(await screen.findByRole("option", { name: /Computer/ }));
-    const rate = screen.getByLabelText("Items per minute");
-    fireEvent.change(rate, { target: { value: "2.5" } });
-
-    // A product IS selected here, so a commit would succeed — that is
-    // what makes the assertion below mean something.
-    rate.addEventListener("keydown", (e) => e.preventDefault(), { once: true });
-    fireEvent.keyDown(rate, { key: "Enter" });
-    expect(onConfirm).not.toHaveBeenCalled();
-
-    // Positive control: the identical event, unconsumed, does commit.
-    fireEvent.keyDown(rate, { key: "Enter" });
-    expect(onConfirm).toHaveBeenCalledWith("Desc_Computer_C", 2.5);
   });
 
   it("'Skip for now' keeps the factory and closes without picking a product", async () => {

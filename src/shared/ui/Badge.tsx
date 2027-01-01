@@ -4,9 +4,9 @@ type Tone = "neutral" | "success" | "warning" | "danger";
 
 const tones: Record<Tone, string> = {
   neutral: "bg-border text-fg",
-  success: "bg-success text-white",
-  warning: "bg-warning text-white",
-  danger: "bg-danger text-white",
+  success: "bg-success text-on-bright",
+  warning: "bg-warning text-on-bright",
+  danger: "bg-danger text-on-bright",
 };
 
 interface BadgeProps {

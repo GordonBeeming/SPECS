@@ -173,33 +173,31 @@ pub fn update_logistics_link(
     active: State<ActivePlaythrough>,
     input: UpdateLogisticsLinkInput,
 ) -> AppResult<LogisticsLink> {
-    validate_ipm(input.items_per_minute)?;
+    if let Some(ipm) = input.items_per_minute {
+        validate_ipm(ipm)?;
+    }
     validate_distance(input.distance_m)?;
     validate_plan_json(&input.transport_plan_json, input.transport_kind)?;
     let db = require_active(&active)?;
     let now = now_iso();
     let trimmed_notes = input.notes.as_deref().map(str::trim).map(str::to_string);
-    let affected = db.with(|c| {
+    db.with(|c| {
+        let not_found = || AppError::NotFound(format!("logistics link {} not found", input.id));
+        // Read and update under the same connection lock so a production plan
+        // that changed the rate while the transport editor was open keeps it.
+        let current = repo::link_get(c, &input.id)?.ok_or_else(not_found)?;
         repo::link_update(
             c,
             &input.id,
-            input.items_per_minute,
+            input.items_per_minute.unwrap_or(current.items_per_minute),
             input.transport_kind.as_db_str(),
             &input.transport_plan_json,
             input.distance_m,
             trimmed_notes.as_deref(),
             &now,
-        )
-        .map_err(AppError::from)
-    })?;
-    if affected == 0 {
-        return Err(AppError::NotFound(format!(
-            "logistics link {} not found",
-            input.id
-        )));
-    }
-    db.with(|c| repo::link_get(c, &input.id).map_err(AppError::from))?
-        .ok_or_else(|| AppError::Internal("logistics link disappeared after update".into()))
+        )?;
+        repo::link_get(c, &input.id)?.ok_or_else(not_found)
+    })
 }
 
 #[tauri::command]

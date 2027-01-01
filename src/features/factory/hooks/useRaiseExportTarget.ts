@@ -10,6 +10,8 @@ export interface RaiseExportTargetVars {
   itemId: string;
   /** The spare the caller wants to exist *for itself* — not a delta. */
   neededIpm: number;
+  /** Open existing production for export without increasing its target. */
+  spareOnly?: boolean;
 }
 
 /**
@@ -87,14 +89,12 @@ export function useRaiseExportTarget(beneficiaryFactoryId: string) {
   const queryClient = useQueryClient();
   return useMutation<RaiseExportTargetResult, Error, RaiseExportTargetVars>({
     mutationFn: (vars) =>
-      enqueueRaise(vars.exporterFactoryId, () =>
-        plannerApi.raiseExportTarget(
-          vars.exporterFactoryId,
-          vars.itemId,
-          vars.neededIpm,
-          beneficiaryFactoryId,
-        ),
-      ),
+      enqueueRaise(vars.exporterFactoryId, () => {
+        const args = [vars.exporterFactoryId, vars.itemId, vars.neededIpm, beneficiaryFactoryId] as const;
+        return vars.spareOnly
+          ? plannerApi.raiseExportTarget(...args, true)
+          : plannerApi.raiseExportTarget(...args);
+      }),
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.factory.exportOffers });
       queryClient.invalidateQueries({ queryKey: queryKeys.factory.plan(result.factoryId) });

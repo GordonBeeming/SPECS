@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import {
   ExternalLink,
   Factory as FactoryGlyph,
@@ -15,19 +14,17 @@ import {
 } from "lucide-react";
 
 import { factoryDistanceMeters } from "@/features/map/transform";
-import { plannerApi } from "@/features/planner/api";
 import type {
   ExportOfferProduct,
   ImportAllocation,
   PlanImportSpec,
   RaiseExportTargetResult,
 } from "@/features/planner/types";
-import { queryKeys } from "@/shared/query/keys";
-import { useCurrentPlaythrough } from "@/features/playthrough/hooks/usePlaythroughs";
 import { invoke } from "@/shared/tauri/invoke";
 import { Icon } from "@/shared/ui/Icon";
 import { useRaiseExportTarget } from "../../hooks/useRaiseExportTarget";
-import { deriveSourceRowMetrics } from "./sourceRowMetrics";
+import { useExportOffers } from "../../hooks/useExportOffers";
+import { deriveSourceRowMetrics, sourceAvailability } from "./sourceRowMetrics";
 import { warningLine } from "./PlanWarningsBanner";
 import { RaiseTally } from "./RaiseTally";
 import { FLOW_EPS, isReportable, rate } from "@/shared/format/rates";
@@ -45,6 +42,7 @@ export interface SourcesPanelProps {
   allocations: ImportAllocation[];
   /** Demand no current source covers — the number a top-up has to close. */
   unassignedIpm: number;
+  savedRequests?: ReadonlyMap<string, number>;
   factoryNames: Map<string, string>;
   allFactories: Array<{ id: string; name: string; iconId: string | null; worldX: number; worldY: number }>;
   /** Every raise made from this designer, oldest first. */
@@ -100,6 +98,7 @@ export function SourcesPanel({
   totalIpm,
   allocations,
   unassignedIpm,
+  savedRequests,
   factoryNames,
   allFactories,
   raiseLog,
@@ -113,12 +112,7 @@ export function SourcesPanel({
   onSetSource,
   onClose,
 }: SourcesPanelProps) {
-  const playthrough = useCurrentPlaythrough();
-  const offers = useQuery({
-    queryKey: [...queryKeys.factory.exportOffers, playthrough.data?.id ?? null] as const,
-    queryFn: plannerApi.listExportOffers,
-    enabled: !!playthrough.data,
-  });
+  const offers = useExportOffers();
   const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState("");
   // The last raise's outcome, held until dismissed. Whatever the raise
@@ -237,7 +231,10 @@ export function SourcesPanel({
     externals.every((s) => {
       if (s.sourceFactoryId === null || s.ipmCap === null) return true;
       const product = productByFactory.get(s.sourceFactoryId);
-      return !product || s.ipmCap <= product.remainingIpm + FLOW_EPS;
+      const available = product && savedRequests
+        ? sourceAvailability(product, savedRequests.get(s.sourceFactoryId) ?? 0).exportIpm
+        : product?.remainingIpm ?? 0;
+      return !product || s.ipmCap <= available + FLOW_EPS;
     });
 
   const itemOffers = (offers.data ?? [])
@@ -604,6 +601,7 @@ export function SourcesPanel({
             const product = sourceId ? productByFactory.get(sourceId) ?? null : null;
             const {
               supplying,
+              remainingFromOffer,
               capOverSupply,
               needed,
               gapIpm,
@@ -617,6 +615,7 @@ export function SourcesPanel({
               resolvedBySource,
               product,
               unassignedIpm,
+              savedRequestIpm: sourceId && savedRequests ? (savedRequests.get(sourceId) ?? 0) : undefined,
             });
             const isPending = sourceId !== null && raising(sourceId);
             return (
@@ -634,7 +633,9 @@ export function SourcesPanel({
                       className={`shrink-0 tabular-nums ${supplying > 0 ? "text-fg-muted" : "text-warning"}`}
                       title="What the last solve actually pulled from this source"
                     >
-                      {rate(supplying)}
+                      {savedRequests && offers.isSuccess
+                        ? `${rate(Math.min(supplying, remainingFromOffer))} covered / ${rate(supplying)} requested`
+                        : rate(supplying)}
                     </span>
                   )}
                   {sourceId === null && (

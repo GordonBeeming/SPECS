@@ -71,6 +71,16 @@ export type FindingKind =
       minUnlockTier: number;
     }
   | {
+      kind: "linkTransportOverCapacity";
+      linkId: string;
+      fromFactoryName: string;
+      toFactoryName: string;
+      itemName: string;
+      transportKind: string;
+      requestedIpm: number;
+      capacityIpm: number;
+    }
+  | {
       kind: "lockedAltInUse";
       factoryId: string;
       factoryName: string;
@@ -87,6 +97,43 @@ export type FindingKind =
       itemName: string;
       drawnIpm: number;
       availableIpm: number;
+    }
+  | {
+      kind: "exportProductionShort";
+      factoryId: string;
+      factoryName: string;
+      itemName: string;
+      missingIpm: number;
+    }
+  | {
+      kind: "exportSplitterTier";
+      factoryId: string;
+      factoryName: string;
+      itemName: string;
+      requiredTier: number;
+    }
+  | {
+      kind: "exportSplitNeedsReview";
+      factoryId: string;
+      factoryName: string;
+      itemName: string;
+      reliesOnImports: boolean;
+      suggestedProductionIpm?: number;
+    }
+  | {
+      kind: "exportSplitLayout";
+      factoryId: string;
+      factoryName: string;
+      itemName: string;
+      outlets: { name: string; ipm: number }[];
+      layout: {
+        splitterStages: number[];
+        outletLanes: number[];
+        feedbackLanes: number;
+        feedbackIpm: number;
+        trunkIpm: number;
+        beltMark: number;
+      };
     }
   | {
       kind: "linkSourceMissingProduct";

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   BookOpen,
   ChevronDown,
+  Compass,
   Factory as FactoryIcon,
   FlaskConical,
   Gauge,
@@ -17,6 +18,7 @@ import {
   Zap,
 } from "lucide-react";
 
+import mapArtwork from "@/assets/map/satisfactory-map.webp";
 import { useUnlockedAlts } from "@/features/alts/hooks/useAlts";
 import { CreateFactoryModal } from "@/features/factory/components/CreateFactoryModal";
 import { useFactoryList } from "@/features/factory/hooks/useFactories";
@@ -43,6 +45,8 @@ import { ReplanOffersCard } from "./ReplanOffersCard";
 interface HomeViewProps {
   /** Lets the home tiles deep-link into other tabs. */
   goTo: (route:
+    | "map"
+    | "elevator"
     | "factories"
     | "logistics"
     | "trains"
@@ -124,7 +128,7 @@ function EmptyHome() {
             <button
               type="button"
               onClick={() => setShowCreate(true)}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:opacity-90"
+              className="inline-flex items-center gap-2 rounded-md bg-primary px-5 py-2.5 text-sm font-semibold text-on-bright shadow-sm transition-colors hover:opacity-90"
             >
               <Rocket className="h-4 w-4" />
               Create your first playthrough
@@ -283,7 +287,11 @@ function ActiveHome({ goTo }: HomeViewProps) {
           The empty-state hero keeps `overflow-hidden` because of the
           floating icon constellation behind the welcome text — that
           one doesn't host any popovers. */}
-      <section className="relative rounded-2xl border border-primary/30 bg-gradient-to-br from-primary/10 via-bg-raised to-accent/5 p-6 sm:p-8">
+      <section className="relative isolate rounded-2xl border border-primary/30 bg-bg-raised p-6 shadow-lg sm:p-8">
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 overflow-hidden rounded-2xl">
+          <img src={mapArtwork} alt="" className="absolute inset-y-0 right-0 h-full w-full object-cover object-center opacity-25" />
+          <div className="absolute inset-0 bg-gradient-to-r from-bg-raised via-bg-raised/95 to-bg-raised/25" />
+        </div>
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <div className="text-xs font-medium uppercase tracking-wider text-fg-muted">
@@ -317,9 +325,15 @@ function ActiveHome({ goTo }: HomeViewProps) {
             )}
           />
         </div>
+        <div className="mt-8 flex flex-wrap gap-3">
+          <button type="button" onClick={() => goTo("map")} className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-bg shadow-sm hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+            <Compass className="h-4 w-4" /> Open map <ArrowRight className="h-4 w-4" />
+          </button>
+          <button type="button" onClick={() => goTo("elevator")} className="inline-flex items-center gap-2 rounded-lg border border-border bg-bg-raised px-4 py-2.5 text-sm font-semibold text-fg hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+            <Rocket className="h-4 w-4 text-primary" /> Space Elevator
+          </button>
+        </div>
       </section>
-
-      <ReplanOffersCard tier={tier} />
 
       {/* Stat dashboard ------------------------------------------------- */}
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -364,6 +378,8 @@ function ActiveHome({ goTo }: HomeViewProps) {
           onClick={() => goTo("power")}
         />
       </section>
+
+      <ReplanOffersCard tier={tier} />
 
       {/* Quick actions + amplifier supply ------------------------------- */}
       <section className="grid gap-3 sm:grid-cols-2">
@@ -493,7 +509,7 @@ function ActiveHome({ goTo }: HomeViewProps) {
                       onSuccess: () => setConfirmingDelete(false),
                     })
                   }
-                  className="rounded-md bg-danger px-3 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                  className="rounded-md bg-danger px-3 py-1 text-xs font-medium text-on-bright hover:opacity-90 disabled:opacity-50"
                 >
                   Delete
                 </button>
@@ -711,7 +727,7 @@ function TierPicker({
           aria-haspopup="true"
           aria-expanded={open}
           disabled={disabled}
-          className="flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-2xl font-bold tabular-nums text-white shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
+          className="flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-2xl font-bold tabular-nums text-on-bright shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
         >
           T{tier}
           <ChevronDown className="h-4 w-4 opacity-80" />
@@ -735,7 +751,7 @@ function TierPicker({
                   onClick={() => pick(t)}
                   className={`flex h-8 items-center justify-center rounded text-sm font-semibold tabular-nums ${
                     isCurrent
-                      ? "bg-primary text-white"
+                      ? "bg-primary text-on-bright"
                       : "text-fg hover:bg-border"
                   }`}
                   aria-current={isCurrent ? "true" : undefined}
@@ -790,7 +806,7 @@ function TierPicker({
             <button
               type="button"
               onClick={confirmDown}
-              className="rounded-md bg-warning px-2 py-1 text-xs font-medium text-white hover:opacity-90"
+              className="rounded-md bg-warning px-2 py-1 text-xs font-medium text-on-bright hover:opacity-90"
             >
               Lower to T{pendingDown}
             </button>

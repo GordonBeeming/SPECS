@@ -5,8 +5,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::features::factory::dto::FactoryMachine;
-use crate::features::logistics::dto::{LogisticsLink, TransportPlan};
+use crate::features::factory::dto::{FactoryLedger, FactoryMachine};
+use crate::features::logistics::dto::{LogisticsLink, TransportKind, TransportPlan};
+use crate::features::logistics::splitter::{
+    assess_belt_split, suggest_belt_overproduction, BeltSplit, SPLITTER_UNLOCK_TIER,
+};
 use crate::features::planner::domain::{export_slice_ipm, FLOW_EPS_IPM};
 use crate::features::planner::dto::{PlanGraph, PlanNode};
 use crate::features::planner::repo::PlanTargetRow;
@@ -18,7 +21,7 @@ use crate::features::resource_nodes::domain::{
 use crate::features::resource_nodes::repo::ClaimRow;
 use crate::shared::gamedata::GameData;
 
-use super::dto::{AltToUnlock, Category, FactoryRef, Finding, FindingKind, Severity};
+use super::dto::{AltToUnlock, BeltSplitOutlet, Category, FactoryRef, Finding, FindingKind, Severity};
 
 /// The sweep compares flows the planner produced, so it has to use the
 /// planner's tolerance — a stricter one here would report a plan the
@@ -523,24 +526,12 @@ pub fn incoming_link_supply(links: &[LogisticsLink], factory_id: &str) -> HashMa
     out
 }
 
-/// Generator fuel/supplemental draw (coal, water, oil...) against a
-/// factory's total available supply of the item — `supply` is expected
-/// to be claimed-node output *plus* whatever the factory manufactures
-/// itself *plus* imports, not claims alone. An item with no claimable
-/// node and no producing recipe (Coal, Water) will naturally end up
-/// with only the claimed-node figure in there, which is exactly the
-/// pre-existing behaviour for those; an item the factory refines itself
-/// (Fuel from an Oil Refinery) now has its production counted too,
-/// instead of permanently reading as zero.
+/// Check each generator input against extraction, local production,
+/// and imports of the same item.
 ///
-/// Fuel demand never enters the recipe graph the machine-side check
-/// (`PlanIssue`'s `RawShort`, forwarded from `check_plan_graph`) walks —
-/// a generator bank's coal and water draw is invisible to it, which is
-/// exactly how a factory with a real water shortfall validated clean.
-/// `machine_raw_demand` is the same supply pool's other claimant, so
-/// this compares the *combined* total against supply rather than the
-/// generator draw alone: a coal claim shared between a smelter and a
-/// generator bank is one pool, not two independent checks.
+/// Fuel used by recipe-backed generators is already part of machine
+/// demand. Compare the whole machine ledger against gross supply, then
+/// layer on the generators placed separately through the Power view.
 ///
 /// Skips an item where the *already-reported* portion of machine demand
 /// alone already exceeds supply — that shortfall is already covered
@@ -548,17 +539,9 @@ pub fn incoming_link_supply(links: &[LogisticsLink], factory_id: &str) -> HashMa
 /// by the forwarded `RawShort` above, and re-reporting it here under a
 /// second finding kind would just be noise for the same root cause.
 ///
-/// `machine_demand_reported_elsewhere` is deliberately a *separate* map
-/// from `machine_raw_demand`, not a blanket "there's a plan graph"
-/// flag: a factory can have both a computed plan graph *and* manual
-/// machine rows the graph knows nothing about (plan saves leave
-/// `plan_node_key IS NULL` rows untouched), and only the graph's own
-/// portion of demand is what `RawShort` actually covers. Gating the
-/// skip on the *combined* total once let a manual machine's contribution
-/// hide behind a plan graph's unrelated shortfall on the same item —
-/// the skip fired even though nothing had reported the manual portion
-/// anywhere. Pass an empty map (no reported-elsewhere demand) for a
-/// factory with no saved plan.
+/// `machine_demand_reported_elsewhere` only contains the graph's
+/// `RawShort` findings. A legacy recipe-backed generator can have a
+/// real shortfall even when there's no saved plan to report it.
 ///
 /// A fuel is exempt from the claims comparison when **both** halves
 /// hold: this factory reports no supply for it at all, *and* no
@@ -583,7 +566,7 @@ pub fn incoming_link_supply(links: &[LogisticsLink], factory_id: &str) -> HashMa
 /// would just move the hand-feeding one link along.
 pub fn check_generator_supply(
     factory: &FactoryRef,
-    machine_raw_demand: &HashMap<String, f32>,
+    machine_demand: &HashMap<String, f32>,
     machine_demand_reported_elsewhere: &HashMap<String, f32>,
     fuel_flows: &[PowerFuelFlow],
     supply: &HashMap<String, f32>,
@@ -608,15 +591,14 @@ pub fn check_generator_supply(
             ));
             continue;
         }
-        let machine_demand = machine_raw_demand.get(&flow.item_id).copied().unwrap_or(0.0);
+        let machine_draw = machine_demand.get(&flow.item_id).copied().unwrap_or(0.0);
         let reported_elsewhere =
             machine_demand_reported_elsewhere.get(&flow.item_id).copied().unwrap_or(0.0);
-        let claimed = supply.get(&flow.item_id).copied().unwrap_or(0.0);
-        if reported_elsewhere > claimed + EPS {
+        if reported_elsewhere > available + EPS {
             continue;
         }
-        let total_demand = machine_demand + flow.per_minute;
-        if total_demand > claimed + EPS {
+        let total_demand = machine_draw + flow.placed_per_minute;
+        if total_demand > available + EPS {
             out.push(warn(
                 Category::SupplyPower,
                 FindingKind::GeneratorFuelShort {
@@ -625,17 +607,16 @@ pub fn check_generator_supply(
                     item_id: flow.item_id.clone(),
                     item_name: flow.item_name.clone(),
                     demand_ipm: total_demand,
-                    claimed_ipm: claimed,
+                    claimed_ipm: available,
                 },
             ));
         }
     }
 }
 
-/// Links whose transport plan needs a tier the playthrough hasn't
-/// reached (recomputed from `min_unlock_tier`, not the stale `locked`
-/// flag stored at plan time).
-pub fn check_links_tier(
+/// Check the chosen transport's unlock tier and whether its belt or pipe
+/// capacity still covers the link's current rate after the plan changes.
+pub fn check_link_transport(
     links: &[LogisticsLink],
     factory_names: &HashMap<String, String>,
     tier: u8,
@@ -643,6 +624,9 @@ pub fn check_links_tier(
     out: &mut Vec<Finding>,
 ) {
     let name = |id: &str| factory_names.get(id).cloned().unwrap_or_else(|| id.to_string());
+    let item_name = |id: &str| {
+        gd.item(id).map(|item| item.name.clone()).unwrap_or_else(|| id.to_string())
+    };
     for l in links {
         let Ok(plan) = serde_json::from_str::<TransportPlan>(&l.transport_plan_json) else {
             // Legacy/hand-edited rows without a parseable plan aren't a
@@ -656,12 +640,25 @@ pub fn check_links_tier(
                     link_id: l.id.clone(),
                     from_factory_name: name(&l.from_factory_id),
                     to_factory_name: name(&l.to_factory_id),
-                    item_name: gd
-                        .item(&l.item_id)
-                        .map(|i| i.name.clone())
-                        .unwrap_or_else(|| l.item_id.clone()),
+                    item_name: item_name(&l.item_id),
                     transport_kind: l.transport_kind.clone(),
                     min_unlock_tier: plan.min_unlock_tier,
+                },
+            ));
+        }
+        if matches!(plan.kind, TransportKind::Belt | TransportKind::Pipe)
+            && l.items_per_minute > plan.total_capacity_per_minute + EPS
+        {
+            out.push(warn(
+                Category::Capacity,
+                FindingKind::LinkTransportOverCapacity {
+                    link_id: l.id.clone(),
+                    from_factory_name: name(&l.from_factory_id),
+                    to_factory_name: name(&l.to_factory_id),
+                    item_name: item_name(&l.item_id),
+                    transport_kind: l.transport_kind.clone(),
+                    requested_ipm: l.items_per_minute,
+                    capacity_ipm: plan.total_capacity_per_minute,
                 },
             ));
         }
@@ -670,18 +667,15 @@ pub fn check_links_tier(
 
 /// Flow consistency: per (source factory, item), links must not draw
 /// more than the production-clamped export slice; links for items the
-/// source neither plans nor makes in manual machine banks are flagged
-/// per link.
+/// source neither plans nor makes locally are flagged per link.
 ///
-/// `manual_produced` is (factory, item) pairs coming out of manual
-/// machines — legacy factories without a saved plan still legitimately
-/// feed links. They satisfy the missing-product check but skip the
-/// overdraw math: with no export slice declared there's no stated
-/// capacity to enforce against.
+/// `locally_produced` includes machines and resource claims. Output without
+/// a declared slice skips this check of the stated export agreement. The
+/// separate physical export check reads each source's actual ledger.
 pub fn check_flows(
     targets: &[(String, PlanTargetRow)],
     links: &[LogisticsLink],
-    manual_produced: &HashSet<(String, String)>,
+    locally_produced: &HashSet<(String, String)>,
     factory_names: &HashMap<String, String>,
     gd: &GameData,
     out: &mut Vec<Finding>,
@@ -703,7 +697,7 @@ pub fn check_flows(
     for l in links {
         let key = (l.from_factory_id.clone(), l.item_id.clone());
         if !planned.contains(&key) {
-            if !manual_produced.contains(&key) {
+            if !locally_produced.contains(&key) {
                 out.push(err(
                     Category::Flow,
                     FindingKind::LinkSourceMissingProduct {
@@ -736,6 +730,103 @@ pub fn check_flows(
                 },
             ));
         }
+    }
+}
+
+/// Compare local production to local demand and all outbound commitments.
+/// Where a belt leaves the factory, also check for a buildable split.
+pub fn check_exports(
+    factory: &FactoryRef,
+    ledger: &FactoryLedger,
+    outbound: &[&LogisticsLink],
+    fuel_flows: &[PowerFuelFlow],
+    factory_names: &HashMap<String, String>,
+    tier: u8,
+    gd: &GameData,
+    out: &mut Vec<Finding>,
+) {
+    let mut links_by_product: BTreeMap<&str, Vec<&LogisticsLink>> = BTreeMap::new();
+    for &link in outbound {
+        links_by_product.entry(&link.item_id).or_default().push(link);
+    }
+    for (item_id, links) in links_by_product {
+        let Some(item) = gd.item(item_id) else {
+            continue;
+        };
+
+        let product = ledger.flows.iter().find(|flow| flow.item_id == item_id);
+        // Planned power plants already contribute their recipe inputs to the ledger.
+        let fuel_draw = fuel_flows
+            .iter()
+            .find(|flow| flow.item_id == item_id)
+            .map_or(0.0, |flow| flow.placed_per_minute);
+        let local_draw = product.map_or(0.0, |flow| f64::from(flow.consumed_per_minute)) + f64::from(fuel_draw);
+        // Imported rates are promises, even when the supplying factory
+        // is itself short. Prove the split from local output alone.
+        // Nominal imports bound how much of a shortage might already be
+        // covered, but can never stand in for verified production.
+        let possible_import_coverage = product
+            .map_or(0.0, |flow| f64::from(flow.from_links_per_minute))
+            .min(local_draw);
+        let production_ipm = product.map_or(0.0, |flow| {
+            f64::from(flow.produced_per_minute) + f64::from(flow.from_nodes_per_minute)
+        });
+        let exports_ipm: f64 = links.iter().map(|link| f64::from(link.items_per_minute)).sum();
+        let missing_ipm = exports_ipm + local_draw - production_ipm - possible_import_coverage;
+        if missing_ipm > f64::from(EPS) {
+            out.push(err(Category::Flow, FindingKind::ExportProductionShort {
+                factory_id: factory.factory_id.clone(),
+                factory_name: factory.factory_name.clone(),
+                item_name: item.name.clone(),
+                missing_ipm,
+            }));
+            continue;
+        }
+        if item.is_fluid || !links.iter().any(|link| link.transport_kind == "belt") {
+            continue;
+        }
+
+        let mut outlets: Vec<BeltSplitOutlet> = links
+            .iter()
+            .map(|link| BeltSplitOutlet {
+                name: factory_names
+                    .get(&link.to_factory_id)
+                    .cloned()
+                    .unwrap_or_else(|| link.to_factory_id.clone()),
+                ipm: f64::from(link.items_per_minute),
+            })
+            .collect();
+        if local_draw > f64::from(EPS) {
+            outlets.push(BeltSplitOutlet { name: "Local use".into(), ipm: local_draw });
+        }
+        let rates: Vec<f64> = outlets.iter().map(|outlet| outlet.ipm).collect();
+        let assessment = assess_belt_split(production_ipm, &rates, gd.belt_tiers(), tier);
+        let factory_id = factory.factory_id.clone();
+        let factory_name = factory.factory_name.clone();
+        let item_name = item.name.clone();
+        let finding = match assessment {
+            BeltSplit::Short { .. } => warn(Category::Capacity, FindingKind::ExportSplitNeedsReview {
+                factory_id, factory_name, item_name, relies_on_imports: true, suggested_production_ipm: None,
+            }),
+            BeltSplit::SingleLine => continue,
+            BeltSplit::RequiresSplitters => warn(Category::Capacity, FindingKind::ExportSplitterTier {
+                factory_id, factory_name, item_name, required_tier: SPLITTER_UNLOCK_TIER,
+            }),
+            BeltSplit::NeedsReview => warn(Category::Capacity, FindingKind::ExportSplitNeedsReview {
+                factory_id, factory_name, item_name, relies_on_imports: false,
+                suggested_production_ipm: suggest_belt_overproduction(production_ipm, &rates, gd.belt_tiers(), tier),
+            }),
+            BeltSplit::Layout(layout) => {
+                let leftover = production_ipm - rates.iter().sum::<f64>();
+                if leftover > f64::from(EPS) {
+                    outlets.push(BeltSplitOutlet { name: "Surplus".into(), ipm: leftover });
+                }
+                note(Category::Capacity, FindingKind::ExportSplitLayout {
+                    factory_id, factory_name, item_name, outlets, layout,
+                })
+            }
+        };
+        out.push(finding);
     }
 }
 
@@ -786,11 +877,17 @@ mod tests {
     }
 
     fn fuel_flow(item_id: &str, item_name: &str, per_minute: f32) -> PowerFuelFlow {
-        PowerFuelFlow { item_id: item_id.into(), item_name: item_name.into(), is_fluid: false, per_minute }
+        PowerFuelFlow {
+            item_id: item_id.into(), item_name: item_name.into(), is_fluid: false,
+            per_minute, placed_per_minute: per_minute,
+        }
     }
 
     fn fluid_fuel_flow(item_id: &str, item_name: &str, per_minute: f32) -> PowerFuelFlow {
-        PowerFuelFlow { item_id: item_id.into(), item_name: item_name.into(), is_fluid: true, per_minute }
+        PowerFuelFlow {
+            item_id: item_id.into(), item_name: item_name.into(), is_fluid: true,
+            per_minute, placed_per_minute: per_minute,
+        }
     }
 
     /// The real set, so these tests exercise the same membership the

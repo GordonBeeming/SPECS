@@ -53,6 +53,14 @@ afterEach(() => {
 });
 
 describe("<PlaythroughSwitcher />", () => {
+  it("cannot open a playthrough while the switcher is disabled", async () => {
+    renderWithProviders(<PlaythroughSwitcher disabled />);
+    const switcher = await screen.findByRole("button", { name: "Iron Run" });
+    expect(switcher).toBeDisabled();
+    fireEvent.click(switcher);
+    expect(screen.queryByRole("dialog", { name: "Playthroughs" })).not.toBeInTheDocument();
+    expect(playthroughApi.open).not.toHaveBeenCalled();
+  });
   it("renders the current playthrough name in the trigger", async () => {
     // Tier display moved to the Home view; the header trigger now shows
     // only the name so the dropdown stays focused on playthrough

@@ -24,6 +24,10 @@ interface IconProps {
   className?: string;
 }
 
+export function bundledIconUrl(itemId: string): string | undefined {
+  return ICON_URLS.get(itemId);
+}
+
 /**
  * Resolves a Satisfactory game item / building id to its bundled icon.
  * Falls back to a generic Box glyph when the asset isn't bundled — keeps
@@ -31,7 +35,7 @@ interface IconProps {
  * outpaces the icon pack.
  */
 export function Icon({ itemId, alt, className = "h-5 w-5" }: IconProps) {
-  const url = ICON_URLS.get(itemId);
+  const url = bundledIconUrl(itemId);
   if (!url) {
     return <Box className={`${className} text-fg-muted`} aria-label={alt ?? itemId} />;
   }

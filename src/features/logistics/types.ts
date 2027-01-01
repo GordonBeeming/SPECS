@@ -45,7 +45,7 @@ export interface CreateLogisticsLinkInput {
 
 export interface UpdateLogisticsLinkInput {
   id: string;
-  itemsPerMinute: number;
+  itemsPerMinute?: number;
   transportKind: TransportKind;
   transportPlanJson: string;
   distanceM?: number;

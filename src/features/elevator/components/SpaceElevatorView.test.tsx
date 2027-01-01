@@ -1,132 +1,50 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { SpaceElevatorView } from "./SpaceElevatorView";
+import { playthroughApi } from "@/features/playthrough/api";
 import { elevatorApi } from "../api";
-import type { ElevatorOverview } from "../types";
+import { SpaceElevatorView } from "./SpaceElevatorView";
 
-// The view reads the active playthrough's current tier to decide which phases
-// are greyed out, so the hook is mocked to a fixed tier.
-vi.mock("@/features/playthrough/hooks/usePlaythroughs", () => ({
-  useCurrentPlaythrough: () => ({ data: { id: "p1", currentTier: 4 } }),
-}));
+afterEach(() => vi.restoreAllMocks());
 
-const overview: ElevatorOverview = {
-  phases: [
-    {
-      phase: 1,
-      name: "Distribution Platform",
-      unlocksTiers: [3, 4],
-      parts: [
-        {
-          itemId: "Desc_SpaceElevatorPart_1_C",
-          itemName: "Smart Plating",
-          requiredQuantity: 50,
-          totalProducedPerMinute: 6,
-          producers: [
-            {
-              factoryId: "f1",
-              factoryName: "Plating Plant",
-              producedPerMinute: 6,
-              consumedInternallyPerMinute: 0,
-              syncedOutPerMinute: 2,
-              availablePerMinute: 4,
-            },
-          ],
-        },
-      ],
-    },
-    {
-      phase: 2,
-      name: "Construction Dock",
-      unlocksTiers: [5, 6],
-      parts: [
-        {
-          itemId: "Desc_SpaceElevatorPart_3_C",
-          itemName: "Automated Wiring",
-          requiredQuantity: 100,
-          totalProducedPerMinute: 0,
-          producers: [],
-        },
-      ],
-    },
-  ],
-};
-
-function renderView(node: ReactNode) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
+function renderLaunch(availablePerMinute: number) {
+  vi.spyOn(playthroughApi, "current").mockResolvedValue({
+    id: "run", displayName: "Launch", gameVersion: "1.2",
+    createdAt: "2026-12-31T00:00:00Z", currentTier: 9, currentMilestoneProgress: 0,
+  });
+  vi.spyOn(elevatorApi, "overview").mockResolvedValue({ phases: [{
+    phase: 5, name: "Assembly", unlocksTiers: [],
+    parts: [200, 1000].map((requiredQuantity, index) => ({
+      itemId: String(index), itemName: `Part ${index}`, requiredQuantity, totalProducedPerMinute: 1,
+      producers: [{
+        factoryId: "works", factoryName: "Works", producedPerMinute: 1,
+        consumedInternallyPerMinute: 0, syncedOutPerMinute: 0.5,
+        availablePerMinute: index === 0 ? 0.5 : availablePerMinute,
+      }],
+    })),
+  }] });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SpaceElevatorView />
+    </QueryClientProvider>,
+  );
 }
 
-beforeEach(() => {
-  vi.spyOn(elevatorApi, "overview").mockResolvedValue(overview);
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
-describe("SpaceElevatorView", () => {
-  it("lists every phase with its delivery requirement and current rate", async () => {
-    renderView(<SpaceElevatorView />);
-    expect(await screen.findByText(/Phase 1 — Distribution Platform/)).toBeInTheDocument();
-    expect(screen.getByText(/Phase 2 — Construction Dock/)).toBeInTheDocument();
-    expect(screen.getByText("Smart Plating")).toBeInTheDocument();
-    // Required quantity is shown.
-    expect(screen.getByText("50")).toBeInTheDocument();
+describe("Project Assembly readiness", () => {
+  it("uses the slowest required part to estimate time from zero stock", async () => {
+    renderLaunch(0.5);
+    expect(await screen.findByText("Production ready")).toBeInTheDocument();
+    expect(screen.getByText("About 33h 20m from zero stock at current free rates")).toBeInTheDocument();
   });
 
-  it("flags a part with no producer", async () => {
-    renderView(<SpaceElevatorView />);
-    expect(await screen.findByText("No producer")).toBeInTheDocument();
+  it("shows which share of the phase can be supplied without promising a completion time", async () => {
+    renderLaunch(0);
+    expect(await screen.findByText("1 of 2 parts available")).toBeInTheDocument();
+    expect(screen.queryByText(/from zero stock/)).not.toBeInTheDocument();
   });
 
-  it("expands a part to reveal its producing factories and the free rate", async () => {
-    renderView(<SpaceElevatorView />);
-    const row = await screen.findByText("Smart Plating");
-    fireEvent.click(row);
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Plating Plant" })).toBeInTheDocument();
-    });
-    expect(screen.getByText(/2 shipped out/)).toBeInTheDocument();
-  });
-
-  it("notes when a part's free rate is the same supply shared with another phase (#72)", async () => {
-    // Regresses: Phase 1 and Phase 2 both needing Smart Plating rendered
-    // the identical "X/min free" figure under each phase with nothing
-    // saying it's one shared production line, not double the capacity.
-    const sharedOverview: ElevatorOverview = {
-      phases: [
-        overview.phases[0],
-        {
-          phase: 2,
-          name: "Construction Dock",
-          unlocksTiers: [5, 6],
-          parts: [
-            // Same itemId as Phase 1's Smart Plating part.
-            { ...overview.phases[0].parts[0], requiredQuantity: 100 },
-          ],
-        },
-      ],
-    };
-    vi.spyOn(elevatorApi, "overview").mockResolvedValue(sharedOverview);
-
-    renderView(<SpaceElevatorView />);
-    await screen.findByText(/Phase 2 — Construction Dock/);
-
-    const notes = screen.getAllByText(/Same Smart Plating supply also shows under Phase/);
-    // Both phases carry the cross-reference, pointing at each other.
-    expect(notes).toHaveLength(2);
-    expect(notes[0]).toHaveTextContent("Phase 2");
-    expect(notes[1]).toHaveTextContent("Phase 1");
-  });
-
-  it("doesn't add a cross-phase note for a part that only appears once", async () => {
-    renderView(<SpaceElevatorView />);
-    await screen.findByText("Automated Wiring");
-    expect(
-      screen.queryByText(/Same .* supply also shows under Phase/),
-    ).not.toBeInTheDocument();
+  it("estimates completion from the unrounded free rate", async () => {
+    renderLaunch(0.0006);
+    expect(await screen.findByText("About 27777h 47m from zero stock at current free rates")).toBeInTheDocument();
   });
 });

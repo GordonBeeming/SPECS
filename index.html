@@ -3,34 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
     <title>S.P.E.C.S</title>
-    <script src="/splash.js"></script>
     <style>
-      /* Splash: shown until React mounts, then faded out by main.tsx.
-         Colours mirror brand.css; an explicit .dark/.light class (set
-         by splash.js from the stored theme) wins over the OS hint so
-         a dark-mode user never gets the white flashbang. */
+      /* Match the workspace palette before React mounts. */
       :root {
-        --splash-bg: #f8f9fa;
-        --splash-fg: #6b7280;
-        --splash-mark: #0063b2;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --splash-bg: #1a1a1a;
-          --splash-fg: #9ca3af;
-          --splash-mark: #46cbff;
-        }
-      }
-      html.light {
-        --splash-bg: #f8f9fa;
-        --splash-fg: #6b7280;
-        --splash-mark: #0063b2;
-      }
-      html.dark {
-        --splash-bg: #1a1a1a;
-        --splash-fg: #9ca3af;
-        --splash-mark: #46cbff;
+        --splash-bg: #101722;
+        --splash-fg: #abbdd0;
+        --splash-mark: #68dff3;
       }
       html,
       body {

@@ -188,7 +188,7 @@ export function PlacementLoadout({ loadout, onChange, markOptions }: PlacementLo
               title={`${m.name} — unlocks T${m.unlockTier}`}
               className={`px-2 py-1 text-[11px] font-medium ${
                 loadout.minerId === m.id
-                  ? "bg-primary text-white"
+                  ? "bg-primary text-on-bright"
                   : "text-fg-muted hover:bg-border hover:text-fg"
               }`}
             >

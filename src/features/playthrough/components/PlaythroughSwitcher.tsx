@@ -15,7 +15,7 @@ import { CreatePlaythroughModal } from "./CreatePlaythroughModal";
  * controls (tier, amplifier supply, share/import) live on the Home
  * surface so this menu stays focused.
  */
-export function PlaythroughSwitcher() {
+export function PlaythroughSwitcher({ disabled = false }: { disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -80,16 +80,17 @@ export function PlaythroughSwitcher() {
     <div className="relative" ref={wrapperRef}>
       <Button
         variant="ghost"
+        disabled={disabled}
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-expanded={open && !disabled}
       >
         <FolderOpen className="h-4 w-4" />
         <span className="max-w-[16rem] truncate">{label}</span>
         <ChevronDown className="h-3 w-3 opacity-60" />
       </Button>
 
-      {open && (
+      {open && !disabled && (
         // Plain interactive popover — not a WAI-ARIA `menu` (which would
         // commit us to roving focus / arrow-key nav). `<button>` children
         // are still tab-focusable and announced with their own labels, which
@@ -125,7 +126,7 @@ export function PlaythroughSwitcher() {
                 <div
                   key={p.id}
                   className={`group flex items-center gap-1 rounded-md transition-colors ${
-                    active ? "bg-primary text-white" : "text-fg hover:bg-border"
+                    active ? "bg-primary text-on-bright" : "text-fg hover:bg-border"
                   }`}
                 >
                   <button
@@ -154,7 +155,7 @@ export function PlaythroughSwitcher() {
                             },
                           });
                         }}
-                        className="rounded-md bg-danger px-2 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                        className="rounded-md bg-danger px-2 py-1 text-xs font-medium text-on-bright hover:opacity-90 disabled:opacity-50"
                         aria-label={`Confirm delete ${p.displayName}`}
                       >
                         Delete
@@ -176,7 +177,7 @@ export function PlaythroughSwitcher() {
                       }}
                       aria-label={`Delete ${p.displayName}`}
                       className={`mr-1 rounded p-1 opacity-0 transition-opacity hover:bg-danger/20 hover:text-danger group-hover:opacity-100 focus:opacity-100 ${
-                        active ? "text-white" : "text-fg-muted"
+                        active ? "text-on-bright" : "text-fg-muted"
                       }`}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
