@@ -19,6 +19,21 @@ import { FLOW_EPS } from "@/shared/format/rates";
  * Tauri round-trip per keystroke. 250 ms keeps the graph feeling live. */
 const COMPUTE_DEBOUNCE_MS = 250;
 
+function waitForPreviewDraft(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const abort = () => {
+      window.clearTimeout(timeout);
+      reject(signal.reason);
+    };
+    const timeout = window.setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    }, COMPUTE_DEBOUNCE_MS);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
 /** Global optimizer guard. localStorage-tunable until a settings
  * surface exists; overruns fall back to the greedy chain server-side. */
 const SOLVER_BUDGET_STORAGE = "specs:solver:budget-ms";
@@ -108,13 +123,20 @@ export function usePlanDesigner(factoryId: string, fullImportItemId: string | nu
   activePlanKey.current = planKey;
   const workingRef = useRef<PlanWorkingState | null>(null);
   workingRef.current = working;
+  const previewPicker = useMemo(() => ({ playthroughId, factoryId, fullImportItemId }), [playthroughId, factoryId, fullImportItemId]);
+  const requestedPicker = useRef<typeof previewPicker | null>(null);
   const fullImportPreview = useQuery({
-    queryKey: ["factory", "full-import-preview", playthrough.data?.id ?? null, factoryId, fullImportItemId, working, computeNonce],
+    queryKey: ["factory", "full-import-preview", playthroughId, factoryId, fullImportItemId, working, computeNonce],
     enabled: !!playthrough.data && !!working && !!fullImportItemId,
     gcTime: 0,
     retry: false,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!working || !fullImportItemId) throw new Error("The import preview is no longer active.");
+      // The first preview is immediate. Subsequent draft queries are cancelled
+      // while waiting if another edit replaces them, before any solver IPC.
+      if (requestedPicker.current === previewPicker) await waitForPreviewDraft(signal);
+      else requestedPicker.current = previewPicker;
+      signal.throwIfAborted();
       if (working.targets.some((target) => target.itemId === fullImportItemId)) return 0;
 
       // Cutting the local recipe can also remove recycling and byproducts.

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -18,9 +18,14 @@ import { PlanDesignerView } from "./PlanDesignerView";
 // The popped-out variant registers a close handler on the real Tauri
 // window so a debounced plan edit can't be lost — there's no window to
 // reach for outside the app shell.
+const { windowCloseRequested } = vi.hoisted(() => ({
+  windowCloseRequested: vi.fn<(handler: (event: { preventDefault: () => void }) => Promise<void>) => Promise<() => void>>(
+    () => Promise.resolve(() => {}),
+  ),
+}));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({
-    onCloseRequested: () => Promise.resolve(() => {}),
+    onCloseRequested: windowCloseRequested,
     destroy: () => Promise.resolve(),
   }),
 }));
@@ -55,6 +60,7 @@ function renderPlan(props: Partial<{ popped: boolean }> = {}) {
 }
 
 beforeEach(() => {
+  windowCloseRequested.mockClear();
   vi.spyOn(playthroughApi, "current").mockResolvedValue({
     id: "p",
     displayName: "Run",
@@ -248,7 +254,10 @@ it("preserves the floor draft when a later graph compute fails", async () => {
   fireEvent.change(screen.getByLabelText("Rate for Coal"), { target: { value: "30" } });
   fireEvent.blur(screen.getByLabelText("Rate for Coal"));
   await screen.findByText(/This plan can't be computed right now/);
-  await user.click(screen.getByRole("button", { name: "Factory floor" }));
+  const preventDefault = vi.fn();
+  const [close] = windowCloseRequested.mock.calls[0];
+  await act(() => close({ preventDefault }));
+  expect(preventDefault).toHaveBeenCalledOnce();
   expect(screen.getByLabelText("Floor draft")).toBe(draft);
   expect(draft).toHaveValue("Moved a machine");
   await user.click(screen.getByRole("button", { name: "Flow" }));

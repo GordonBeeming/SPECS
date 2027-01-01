@@ -191,4 +191,40 @@ describe("usePlanDesigner — a factory supplies the entire input", () => {
     expect(await oldRequest("oil")).toBeNull();
     expect(save).not.toHaveBeenCalled();
   });
+
+  it("previews on open and sends only the settled target rate to the import solver", async () => {
+    const compute = vi.spyOn(plannerApi, "computePlan").mockResolvedValue({ kind: "ok", graph: cutGraph(null) });
+    const requests = () => compute.mock.calls.map(([request]) => request).filter(({ imports }) =>
+      imports.some(({ itemId, sourceFactoryId, ipmCap }) => itemId === plastic && sourceFactoryId === null && ipmCap === null));
+    const { result, rerender } = renderHook(({ itemId }: { itemId: string | null }) => usePlanDesigner("fac-dest", itemId), {
+      wrapper, initialProps: { itemId: null },
+    });
+    await waitFor(() => expect(result.current.working).not.toBeNull());
+
+    vi.useFakeTimers();
+    try {
+      rerender({ itemId: plastic });
+      expect(requests()).toHaveLength(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      act(() => result.current.setTargetIpm("Desc_Computer_C", 12));
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(result.current.fullImportPreview.isFetching).toBe(true);
+      expect(await result.current.importEntireInput("oil")).toBeNull();
+
+      act(() => result.current.setTargetIpm("Desc_Computer_C", 125));
+      await act(async () => { await vi.advanceTimersByTimeAsync(249); });
+      expect(requests()).toHaveLength(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(requests()).toHaveLength(2);
+      expect(requests().at(-1)?.targets).toContainEqual({ itemId: "Desc_Computer_C", ipm: 125 });
+
+      act(() => result.current.setTargetIpm("Desc_Computer_C", 1250));
+      rerender({ itemId: null });
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      expect(requests()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Button } from "@/shared/ui/Button";
 import { Card } from "@/shared/ui/Card";
@@ -15,11 +15,12 @@ const closeThisWindow = () => {
  * designer, no sidebar or playthrough switcher. The backend is shared, so this
  * window sees the same active playthrough as the main one. If that factory
  * leaves the active playthrough — deleted, or the main window switched
- * playthroughs — we show a dead-end with a close button rather than a 404.
+ * playthroughs — we show a close button unless there is a floor draft to keep.
  */
 export function PoppedFactoryWindow({ factoryId }: { factoryId: string }) {
   const current = useCurrentPlaythrough();
   const factories = useFactoryList();
+  const [floorDirty, setFloorDirty] = useState(false);
 
   const ready = !!current.data && !!factories.data;
   const present = factories.data?.some((f) => f.id === factoryId) ?? false;
@@ -31,7 +32,7 @@ export function PoppedFactoryWindow({ factoryId }: { factoryId: string }) {
     if (factoryName) void getCurrentWebviewWindow().setTitle(`${factoryName} — S.P.E.C.S`);
   }, [factoryName]);
 
-  if (ready && !present) {
+  if (ready && !present && !floorDirty) {
     return (
       <div className="flex h-screen items-center justify-center p-6">
         <Card className="max-w-md text-center">
@@ -54,6 +55,7 @@ export function PoppedFactoryWindow({ factoryId }: { factoryId: string }) {
       <PlanDesignerView
         factoryId={factoryId}
         popped
+        onFloorDirtyChange={setFloorDirty}
         onBack={() => {}}
         onDeleted={closeThisWindow}
       />

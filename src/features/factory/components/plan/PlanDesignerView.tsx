@@ -301,19 +301,18 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
     void designer.flush().finally(onBack);
   };
 
-  // In a pop-out window the Back button is hidden, so the OS close button is
-  // the only exit — and plan saves are debounced. Intercept the close, flush
-  // pending edits, then destroy the window so a quick edit-then-close can't
-  // drop the change. `flushRef` keeps the handler pinned to the latest flush
-  // without re-registering the listener every render.
+  // Keep either window open until its floor draft is saved or discarded.
+  // A clean main window closes normally. A pop-out also flushes debounced
+  // plan edits because it has no Back button.
   const flushRef = useRef(designer.flush);
   flushRef.current = designer.flush;
   useEffect(() => {
-    if (!popped) return;
     const win = getCurrentWebviewWindow();
     let unlisten: (() => void) | undefined;
+    let disposed = false;
     void win
       .onCloseRequested(async (event) => {
+        if (!popped && !floorDirtyRef.current) return;
         event.preventDefault();
         if (floorDirtyRef.current) { setShowFloor(true); return; }
         try {
@@ -323,9 +322,10 @@ export function PlanDesignerView({ factoryId, firstRun, popped, onBack, onDelete
         }
       })
       .then((u) => {
-        unlisten = u;
+        if (disposed) u();
+        else unlisten = u;
       });
-    return () => unlisten?.();
+    return () => { disposed = true; unlisten?.(); };
   }, [popped]);
 
   const factoryName = detail.data?.factory.name ?? "…";
