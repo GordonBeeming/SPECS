@@ -21,7 +21,7 @@ import {
 } from "./groups";
 import { machinesInMarquee, selectionBounds, type FloorCoordinate } from "./selection";
 import { arrangeMachines, FOUNDATION_M, overlapsFloorMachine, type PositionedMachine } from "./placement";
-import { routeFloor, TERMINAL_HALF_WIDTH, type FloorDevice, type FloorLift, type FloorPoint as RoutedPoint, type FloorSegment } from "./routing";
+import { FLOOR_LIFT_HALF_WIDTH_M, routeFloor, TERMINAL_HALF_WIDTH, type FloorDevice, type FloorLift, type FloorPoint as RoutedPoint, type FloorSegment } from "./routing";
 import type { FactoryFloorLayout, FloorBalancerPlacement, FloorBlueprint, FloorManifoldGroup, FloorSide } from "./types";
 
 const FIELD = "rounded-md border border-border bg-bg px-2 py-1.5 text-sm text-fg";
@@ -74,15 +74,32 @@ export function FactoryFloorView(props: FactoryFloorViewProps) {
   const query = useQuery({
     queryKey: key, queryFn: () => floorApi.load(factoryId, playthroughId), enabled: !!playthroughId,
   });
-  const [draft, setDraft] = useState<{ layout: FactoryFloorLayout; revision: number } | null>(null);
+  const [draft, setDraft] = useState<{
+    factoryId: string; playthroughId: string; layout: FactoryFloorLayout; revision: number;
+  } | null>(null);
   const save = useMutation({
-    mutationFn: (edited: NonNullable<typeof draft>) => floorApi.save(factoryId, edited.revision, edited.layout, playthroughId),
-    onSuccess: (result) => {
-      queryClient.setQueryData(key, result);
+    mutationFn: (edited: NonNullable<typeof draft>) => floorApi.save(edited.factoryId, edited.revision, edited.layout, edited.playthroughId),
+    onSuccess: (result, edited) => {
+      queryClient.setQueryData(["factory", "floor", edited.playthroughId, edited.factoryId], result);
       setDraft(null);
       onDirtyChange(false);
     },
   });
+  const discard = () => {
+    if (save.isPending) return;
+    save.reset();
+    setDraft(null);
+    onDirtyChange(false);
+  };
+
+  if (draft && (draft.factoryId !== factoryId || draft.playthroughId !== playthroughId)) {
+    return (
+      <div role="alert" className="space-y-3 p-6">
+        <p>The floor draft belongs to the previous playthrough. Return to it to save the draft, or discard the draft to continue here.</p>
+        <Button variant="ghost" disabled={save.isPending} onClick={discard}>Discard draft</Button>
+      </div>
+    );
+  }
 
   if (query.isError && !query.data) {
     return (
@@ -103,17 +120,15 @@ export function FactoryFloorView(props: FactoryFloorViewProps) {
       saving={save.isPending}
       error={save.error ? message(save.error) : null}
       onEdit={(layout) => {
-        if (save.isPending) return;
+        if (save.isPending || !playthroughId) return;
         save.reset();
-        setDraft((previous) => ({ layout, revision: previous?.revision ?? snapshot.revision }));
+        setDraft((previous) => ({ factoryId, playthroughId, layout, revision: previous?.revision ?? snapshot.revision }));
         onDirtyChange(true);
       }}
       onSave={() => { if (draft && !save.isPending) save.mutate(draft); }}
       onDiscard={() => {
         if (save.isPending) return;
-        save.reset();
-        setDraft(null);
-        onDirtyChange(false);
+        discard();
         void query.refetch();
       }}
     />
@@ -158,6 +173,11 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
   const floor = layout.floors.find(({ id }) => id === activeFloor) ?? layout.floors[0];
   const floorIndex = floorIds.get(floor.id) ?? 0;
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [rowSelection, setRowSelection] = useState(false);
+  const selectMachines = (ids: string[], fromRow = false) => {
+    setSelectedIds(ids);
+    setRowSelection(fromRow);
+  };
   const [tool, setTool] = useState<Tool>("select");
   const [placementPoint, setPlacementPoint] = useState<FloorCoordinate | null>(null);
   const [placementConfirmation, setPlacementConfirmation] = useState<string | null>(null);
@@ -232,7 +252,8 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
         return;
       }
       if (!isSpace(event) || event.metaKey || event.ctrlKey || event.altKey || gestureRef.current) return;
-      if (!onCanvas && (!inCanvas || target?.closest('[role=button]')?.matches(":focus-visible"))) return;
+      if (!onCanvas && !inCanvas) return;
+      if (target?.closest('button, select, input, a[href], summary, [role="button"]')?.matches(":focus-visible")) return;
       if (target?.closest("textarea, input:not([type=number]), [contenteditable], [role=textbox]")) return;
       event.preventDefault();
       event.stopPropagation();
@@ -425,7 +446,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
     });
   }, [groups, machines, floorIndex]);
   const selectedBand = bands.find(({ group }) => group.id === selectedGroup?.id);
-  const entireGroupSelected = selectedGroup?.machineIds.length === selection.length;
+  const entireGroupSelected = rowSelection && selectedGroup?.machineIds.length === selection.length;
   const laneIds = new Set(shownSegments.map((segment) => segment.laneId ?? segment.id));
   const traffic = new Map<string, { lanes: Set<string>; peak: number }>();
   for (const segment of routing?.segments ?? []) {
@@ -601,7 +622,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
 
   const changeFloor = (id: string) => {
     setActiveFloor(id);
-    setSelectedIds([]);
+    selectMachines([]);
     setCamera(null);
     setViewOffset({ x: 0, y: 0 });
     endPan();
@@ -636,7 +657,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
     const start = pointFromPointer(event);
     if (!start) return;
     event.stopPropagation();
-    setSelectedIds(ids);
+    selectMachines(ids, true);
     beginGesture(event, { kind: "move", ids, pointerId: event.pointerId, start, end: start });
   };
   const pointFromPointer = (event: { clientX: number; clientY: number }, inverse = svg.current?.getScreenCTM()?.inverse()) => {
@@ -692,7 +713,19 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
       return overlapsFloorMachine(bounds, physicalObstacles) ? "The balancer needs a clear footprint." : null;
     }
     const atPoint = ({ x, y }: FloorCoordinate) => x === point.x && y === point.y;
-    if (tool === "lift" && shownLifts.some(atPoint)) return "A lift already occupies this point.";
+    if (tool === "lift" && liftDestination) {
+      const halfWidth = FLOOR_LIFT_HALF_WIDTH_M;
+      const destination = floorIds.get(liftDestination.id)!;
+      return [floorIndex, destination].some((level) => {
+        const footprint = {
+          id: "lift-preview", nodeKey: "", x: point.x - halfWidth, y: point.y - halfWidth,
+          width: halfWidth * 2, depth: halfWidth * 2, ports: [], floor: level,
+        };
+        return overlapsFloorMachine(footprint, physicalObstacles) || waypointData.lifts.some((lift) =>
+          (lift.fromFloor === level || lift.toFloor === level) &&
+          Math.abs(lift.x - point.x) < halfWidth * 2 && Math.abs(lift.y - point.y) < halfWidth * 2);
+      }) ? "Both floors need a clear 4 × 4 m lift footprint." : null;
+    }
     if (tool === "bus" && shownBusPoints.some(atPoint)) return "This material already has a bus point here.";
     return physicalObstacles.some((machine) => machine.floor === floorIndex && point.x >= machine.x &&
       point.x <= machine.x + machine.width && point.y >= machine.y && point.y <= machine.y + machine.depth)
@@ -740,7 +773,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
       return;
     }
     const previous = event.shiftKey ? selectedIds : [];
-    setSelectedIds(previous);
+    selectMachines(previous);
     beginGesture(event, { kind: "marquee", pointerId: event.pointerId, start: point, end: point, previous });
   };
   const finishGesture = (event: PointerEvent<SVGSVGElement>) => {
@@ -749,7 +782,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
     const end = pointFromPointer(event, active.inverse) ?? active.end;
     updateGesture(null);
     if (active.kind === "marquee") {
-      setSelectedIds([...new Set([...active.previous, ...machinesInMarquee(shownMachines, active.start, end)])]);
+      selectMachines([...new Set([...active.previous, ...machinesInMarquee(shownMachines, active.start, end)])]);
     } else {
       const delta = { x: Math.round(end.x - active.start.x), y: Math.round(end.y - active.start.y) };
       if (delta.x || delta.y) commitMove(active.ids, delta);
@@ -959,7 +992,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
               }
               if (event.key === "Escape") {
                 if (tool !== "select") chooseTool("select");
-                else { updateGesture(null); setSelectedIds([]); }
+                else { updateGesture(null); selectMachines([]); }
               }
               if (["+", "=", "-"].includes(event.key)) {
                 event.preventDefault();
@@ -967,7 +1000,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
               }
               if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
                 event.preventDefault();
-                setSelectedIds(shownMachines.map(({ id }) => id));
+                selectMachines(shownMachines.map(({ id }) => id));
               }
               const keys: Record<string, FloorCoordinate> = {
                 ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
@@ -1010,7 +1043,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
                     onKeyDown={(event) => {
                       if (event.key !== "Enter" && event.key !== " ") return;
                       event.preventDefault();
-                      setSelectedIds(group.machineIds);
+                      selectMachines(group.machineIds, true);
                     }}
                     onPointerDown={(event) => beginGroupMove(event, group.machineIds)}>
                     <title>{name} · {group.machineIds.length} × {building}. Drag the group or move a machine away to start another group.</title>
@@ -1081,7 +1114,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
                   onKeyDown={(event) => {
                     if (event.key !== "Enter" && event.key !== " ") return;
                     event.preventDefault();
-                    setSelectedIds(event.shiftKey
+                    selectMachines(event.shiftKey
                       ? isSelected ? selectedIds.filter((id) => id !== machine.id) : [...selectedIds, machine.id]
                       : [machine.id]);
                   }}
@@ -1094,7 +1127,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
                     const ids = additive
                       ? isSelected ? selectedIds.filter((id) => id !== machine.id) : [...selectedIds, machine.id]
                       : isSelected && !entireGroupSelected ? selectedIds : [machine.id];
-                    setSelectedIds(ids);
+                    selectMachines(ids);
                     if (ids.includes(machine.id)) {
                       beginGesture(event, { kind: "move", ids, pointerId: event.pointerId, start, end: start });
                     }
@@ -1233,7 +1266,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-semibold">Selection</h3>
               {!!shownMachines.length && <Button variant="ghost" className="text-xs"
-                onClick={() => setSelectedIds(shownMachines.map(({ id }) => id))}>Select all machines</Button>}
+                onClick={() => selectMachines(shownMachines.map(({ id }) => id))}>Select all machines</Button>}
             </div>
             {selection.length === 0 ? <p className="text-xs text-fg-muted">Select a machine or a row label to see its settings.</p> : <>
               <p role="status" className="font-medium">{selection.length} {selection.length === 1 ? "machine" : "machines"} selected</p>
@@ -1246,7 +1279,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
                   <Button key={side} variant="ghost" aria-label={`Move selection ${side} one metre`} disabled={saving}
                     onClick={() => commitMove(selectedIds, { x, y }, floorIndex, false)}><Icon className="h-4 w-4" /></Button>
                 ))}
-                <Button variant="ghost" onClick={() => setSelectedIds([])}>Clear</Button>
+                <Button variant="ghost" onClick={() => selectMachines([])}>Clear</Button>
               </div>
               {layout.floors.length > 1 && <label className="flex items-center justify-between gap-1 text-xs">Move to floor
                 <select className={FIELD} value={floor.id} disabled={saving}
@@ -1267,9 +1300,9 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
                 <summary className="cursor-pointer font-medium">Machine rows</summary>
                 <div className="mt-1 space-y-1">
                   {unlabeledRows.map(({ group, name, building }) => (
-                    <button key={group.id} type="button" onClick={() => setSelectedIds(group.machineIds)}
+                    <button key={group.id} type="button" onClick={() => selectMachines(group.machineIds, true)}
                       className="block w-full rounded border border-border px-2 py-1.5 text-left hover:border-primary">
-                      `${name} · ${group.machineIds.length} × ${building}`
+                      {name} · {group.machineIds.length} × {building}
                     </button>
                   ))}
                 </div>
@@ -1281,7 +1314,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
               <div className="flex items-center justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 font-semibold"><GripHorizontal className="h-4 w-4" /> Manifold group</h3>
                 {selection.length < selectedGroup.machineIds.length && <Button variant="ghost"
-                  onClick={() => setSelectedIds(selectedGroup.machineIds)}>Select group</Button>}
+                  onClick={() => selectMachines(selectedGroup.machineIds, true)}>Select group</Button>}
               </div>
               {selectedBand && <p className="text-xs text-fg-muted">{selectedBand.name} · {selectedGroup.machineIds.length} × {selectedBand.building} · {selectedBand.right - selectedBand.x} × {selectedBand.bottom - selectedBand.y} m</p>}
               <p className="text-xs text-fg-muted">Set the gap between machines and where the trunk belts meet the row.</p>
@@ -1325,7 +1358,7 @@ function FloorEditor({ graph, layout, playthroughId, currentTier, worldX, worldY
                     .map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
                 </select>
               </label>
-              <Button variant="ghost" onClick={() => setSelectedIds(shownMachines
+              <Button variant="ghost" onClick={() => selectMachines(shownMachines
                 .filter((machine) => machine.nodeKey === selected.nodeKey).map(({ id }) => id))}>Select machine bank</Button>
               <Button variant="ghost" disabled={saving || !blueprints.isSuccess}
                 onClick={() => setPreset(selected, selected.blueprintId ?? "", true)}>Use for this machine bank</Button>

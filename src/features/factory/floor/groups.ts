@@ -279,8 +279,8 @@ export function configureFloorGroup(
   if (!Number.isInteger(settings.spacing) || settings.spacing < MIN_GROUP_SPACING || settings.spacing > MAX_GROUP_SPACING) return null;
 
   const byId = new Map(machines.map((machine) => [machine.id, machine]));
-  const members = groupMembers(group, byId);
-  const first = [...members].sort(byPosition)[0];
+  const members = groupMembers(group, byId).sort(byPosition);
+  const first = members[0];
   const updated = settings.spacing !== group.spacing ? reflow(members, first, settings.spacing, group.floor) : [];
   return commit(layout, machines, groups.map((candidate) => candidate.id === groupId ? { ...group, ...settings } : candidate),
     updated, obstacles, new Set([groupId]), groupId);

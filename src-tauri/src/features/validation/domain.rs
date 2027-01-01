@@ -671,7 +671,7 @@ pub fn check_link_transport(
 ///
 /// `locally_produced` includes machines and resource claims. Output without
 /// a declared slice skips this check of the stated export agreement. The
-/// separate physical belt check reads each source's actual ledger.
+/// separate physical export check reads each source's actual ledger.
 pub fn check_flows(
     targets: &[(String, PlanTargetRow)],
     links: &[LogisticsLink],
@@ -733,11 +733,9 @@ pub fn check_flows(
     }
 }
 
-/// Look for a buildable splitter/merger topology at the source of a belt
-/// export. The ledger tells us what the machines actually make and use.
-/// Include the other outgoing links so the same production can't go to
-/// two routes, and preserve a branch for local use or leftover product.
-pub fn check_export_belts(
+/// Compare local production to local demand and all outbound commitments.
+/// Where a belt leaves the factory, also check for a buildable split.
+pub fn check_exports(
     factory: &FactoryRef,
     ledger: &FactoryLedger,
     outbound: &[&LogisticsLink],
@@ -752,24 +750,11 @@ pub fn check_export_belts(
         links_by_product.entry(&link.item_id).or_default().push(link);
     }
     for (item_id, links) in links_by_product {
-        let Some(item) = gd.item(item_id).filter(|item| !item.is_fluid) else {
+        let Some(item) = gd.item(item_id) else {
             continue;
         };
-        if !links.iter().any(|link| link.transport_kind == "belt") {
-            continue;
-        }
 
         let product = ledger.flows.iter().find(|flow| flow.item_id == item_id);
-        let mut outlets: Vec<BeltSplitOutlet> = links
-            .iter()
-            .map(|link| BeltSplitOutlet {
-                name: factory_names
-                    .get(&link.to_factory_id)
-                    .cloned()
-                    .unwrap_or_else(|| link.to_factory_id.clone()),
-                ipm: f64::from(link.items_per_minute),
-            })
-            .collect();
         // Planned power plants already contribute their recipe inputs to the ledger.
         let fuel_draw = fuel_flows
             .iter()
@@ -783,23 +768,43 @@ pub fn check_export_belts(
         let possible_import_coverage = product
             .map_or(0.0, |flow| f64::from(flow.from_links_per_minute))
             .min(local_draw);
-        if local_draw > f64::from(EPS) {
-            outlets.push(BeltSplitOutlet { name: "Local use".into(), ipm: local_draw });
-        }
         let production_ipm = product.map_or(0.0, |flow| {
             f64::from(flow.produced_per_minute) + f64::from(flow.from_nodes_per_minute)
         });
+        let exports_ipm: f64 = links.iter().map(|link| f64::from(link.items_per_minute)).sum();
+        let missing_ipm = exports_ipm + local_draw - production_ipm - possible_import_coverage;
+        if missing_ipm > f64::from(EPS) {
+            out.push(err(Category::Flow, FindingKind::ExportProductionShort {
+                factory_id: factory.factory_id.clone(),
+                factory_name: factory.factory_name.clone(),
+                item_name: item.name.clone(),
+                missing_ipm,
+            }));
+            continue;
+        }
+        if item.is_fluid || !links.iter().any(|link| link.transport_kind == "belt") {
+            continue;
+        }
+
+        let mut outlets: Vec<BeltSplitOutlet> = links
+            .iter()
+            .map(|link| BeltSplitOutlet {
+                name: factory_names
+                    .get(&link.to_factory_id)
+                    .cloned()
+                    .unwrap_or_else(|| link.to_factory_id.clone()),
+                ipm: f64::from(link.items_per_minute),
+            })
+            .collect();
+        if local_draw > f64::from(EPS) {
+            outlets.push(BeltSplitOutlet { name: "Local use".into(), ipm: local_draw });
+        }
         let rates: Vec<f64> = outlets.iter().map(|outlet| outlet.ipm).collect();
         let assessment = assess_belt_split(production_ipm, &rates, gd.belt_tiers(), tier);
         let factory_id = factory.factory_id.clone();
         let factory_name = factory.factory_name.clone();
         let item_name = item.name.clone();
         let finding = match assessment {
-            BeltSplit::Short { missing_ipm } if missing_ipm - possible_import_coverage > f64::from(EPS) => {
-                err(Category::Flow, FindingKind::ExportProductionShort {
-                    factory_id, factory_name, item_name, missing_ipm: missing_ipm - possible_import_coverage,
-                })
-            }
             BeltSplit::Short { .. } => warn(Category::Capacity, FindingKind::ExportSplitNeedsReview {
                 factory_id, factory_name, item_name, relies_on_imports: true, suggested_production_ipm: None,
             }),

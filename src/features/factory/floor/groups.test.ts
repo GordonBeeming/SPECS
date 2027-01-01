@@ -66,4 +66,17 @@ describe("manifold rows", () => {
     expect(moved.layout.placements.c).toMatchObject({ x: 12, y: 16, floorId: "ground" });
     expect(moved.layout.groups?.map(({ machineIds }) => machineIds)).toEqual([["a", "c"], ["b"]]);
   });
+
+  it("keeps physical row order when spacing changes after a hidden machine returns", () => {
+    const original = [machine("c", 0), machine("a", 6), machine("b", 12)];
+    const empty = { ...layout, placements: {} };
+    const [row] = resolveFloorGroups(empty, original);
+    const configured = configureFloorGroup(empty, original, row.id, { outputSide: "east" })!.layout;
+    const visible = original.filter(({ id }) => id !== "c");
+    const hidden = configureFloorGroup(configured, visible, row.id, { inputSide: "east" })!.layout;
+
+    const restored = afterEdit(original, hidden);
+    const spaced = configureFloorGroup(hidden, restored, row.id, { spacing: 3 })!.layout;
+    expect(afterEdit(restored, spaced).map(({ id, x }) => [id, x])).toEqual([["c", 0], ["a", 8], ["b", 16]]);
+  });
 });

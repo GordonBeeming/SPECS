@@ -20,9 +20,7 @@ function phaseDone(phase: ElevatorPhase, currentTier: number): boolean {
 
 const num = new Intl.NumberFormat();
 // Rates use the app's convention (see FilterSelect): up to 3 decimals, trailing
-// zeros dropped. `r3` rounds to a number so colour/visibility decisions are made
-// on the *displayed* value — f32 noise like 0.0004 must never render as a green
-// "0/min free" or a stray "0 used here".
+// zeros dropped. Use the original rate when calculating completion time.
 const r3 = (n: number) => Number(n.toFixed(3));
 const rate = (n: number) => r3(n).toString();
 
@@ -185,7 +183,7 @@ function PhaseCard({
 }
 
 function freeRate(part: ElevatorPartProgress): number {
-  return r3(part.producers.reduce((sum, producer) => sum + Math.max(0, producer.availablePerMinute), 0));
+  return part.producers.reduce((sum, producer) => sum + Math.max(0, producer.availablePerMinute), 0);
 }
 
 function duration(minutes: number): string {
@@ -196,10 +194,9 @@ function duration(minutes: number): string {
 
 function partStatus(part: ElevatorPartProgress): { tone: "success" | "warning" | "danger"; label: string } {
   if (part.producers.length === 0) return { tone: "danger", label: "No producer" };
-  // Round before branching so a sub-rounding sliver (f32 noise) doesn't read as a
-  // green "0/min free" — that rounds to zero and belongs in "All committed".
   const free = freeRate(part);
   if (free <= 0) return { tone: "warning", label: "All committed" };
+  if (r3(free) === 0) return { tone: "success", label: "<0.001/min free" };
   return { tone: "success", label: `${rate(free)}/min free` };
 }
 

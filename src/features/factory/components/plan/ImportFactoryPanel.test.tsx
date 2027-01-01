@@ -136,6 +136,27 @@ describe("ImportFactoryPanel", () => {
     expect(onRaised).toHaveBeenCalledWith(raiseResult);
   });
 
+  it("rechecks current export capacity even if the offer covers demand before saving", async () => {
+    vi.mocked(plannerApi.listExportOffers).mockResolvedValueOnce([{
+      factoryId: "frames",
+      factoryName: "Frame Works",
+      products: [{ itemId, itemName, hasTarget: true, producedIpm: 100, drawnIpm: 0, exportIpm: 50, spareIpm: 100, remainingIpm: 50 }],
+    }]);
+    const widened = {
+      ...raiseResult, previousTargetIpm: 100, newTargetIpm: 100,
+      previousExportIpm: 50, newExportIpm: 80, remainingIpm: 50,
+    };
+    const raise = vi.spyOn(plannerApi, "raiseExportTarget").mockResolvedValue(widened);
+    const { user, onRequest, onRaised, onComplete } = setup();
+    onRequest.mockResolvedValue(50);
+
+    await user.click(await screen.findByRole("button", { name: /frame works.*5\/min export available/i }));
+
+    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
+    expect(raise).toHaveBeenCalledWith("frames", itemId, 50, "adaptive", true);
+    expect(onRaised).toHaveBeenCalledWith(widened);
+  });
+
   it("keeps a saved request and displays the Tauri reason if reserving export fails", async () => {
     vi.spyOn(plannerApi, "raiseExportTarget").mockRejectedValue({ kind: "invalid", message: "The factory plan changed." });
     const { user, onRequest, onComplete } = setup();

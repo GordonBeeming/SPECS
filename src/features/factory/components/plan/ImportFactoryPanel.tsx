@@ -72,7 +72,6 @@ export function ImportFactoryPanel({
   const importFrom = async (producer: {
     id: string;
     product?: ExportOfferProduct;
-    exportIpm: number;
   }) => {
     setError(null);
     setPendingFactoryId(producer.id);
@@ -84,7 +83,9 @@ export function ImportFactoryPanel({
         return;
       }
       requestSaved = true;
-      if (producer.product?.hasTarget && savedIpm > producer.exportIpm + FLOW_EPS) {
+      // Reservations can change while saving the request. Let the backend
+      // check the current offer and widen it only from spare production.
+      if (producer.product?.hasTarget) {
         const result = await raise.mutateAsync({
           exporterFactoryId: producer.id,
           itemId,

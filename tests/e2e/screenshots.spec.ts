@@ -40,6 +40,6 @@ for (const route of ROUTES) {
     await page.goto("/");
     await page.getByRole("button", { name: route.nav }).click();
     await page.locator("#splash").waitFor({ state: "detached" });
-    await page.screenshot({ path: resolve(OUT, `${route.id}-dark.png`), fullPage: false });
+    await page.screenshot({ path: resolve(OUT, `${route.id}-dark.png`), fullPage: false, animations: "disabled" });
   });
 }

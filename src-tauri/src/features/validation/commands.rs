@@ -197,7 +197,7 @@ pub(crate) fn validate_impl(db: &PlaythroughDb, gd: &GameData) -> AppResult<Vali
                     &mut findings,
                 );
                 if let Some(outbound) = outbound_by_factory.get(f.id.as_str()) {
-                    domain::check_export_belts(
+                    domain::check_exports(
                         &fref,
                         &ledger,
                         outbound,
@@ -528,10 +528,66 @@ mod tests {
                 link_id, requested_ipm, capacity_ipm, ..
             } if link_id == "iron" && *requested_ipm == 70.0 && *capacity_ipm == 60.0)
         });
-        assert!(!over_capacity(&validate_impl(&db, &gd).unwrap()));
+        let initial = validate_impl(&db, &gd).unwrap();
+        assert!(!initial.findings.iter().any(|finding| matches!(
+            &finding.kind,
+            FindingKind::LinkTransportOverCapacity { link_id, .. } if link_id == "iron"
+        )));
         db.with(|c| logistics_repo::link_update(c, "iron", 70.0, "belt", plan, None, None, NOW))
             .unwrap();
         assert!(over_capacity(&validate_impl(&db, &gd).unwrap()));
+    }
+
+    #[test]
+    fn node_only_truck_exports_share_production_with_local_consumption() {
+        let db = open_test_db(5);
+        let gd = GameData::from_bundled().unwrap();
+        insert_factory(&db, "src", "Ore mine");
+        insert_factory(&db, "dst", "Smeltery");
+        insert_factory(&db, "dst2", "Foundry");
+        let ore = "Desc_OreIron_C";
+        let node = gd.nodes().iter().find(|n| {
+            n.resource_item_id == ore &&
+                n.purity == crate::shared::gamedata::types::NodePurity::Normal
+        }).unwrap();
+        let plan = r#"{"kind":"truck","segments":[],"totalCapacityPerMinute":180,"utilisationPct":50,"minUnlockTier":5,"locked":false}"#;
+        db.with(|c| {
+            nodes_repo::claim_upsert(
+                c, &node.id, Some("Build_MinerMk1_C"), 100.0, Some("src"), None, NOW,
+            )?;
+            logistics_repo::link_insert(
+                c, "first", "src", "dst", ore, 30.0, "truck", plan, None, None, NOW,
+            )?;
+            logistics_repo::link_insert(
+                c, "second", "src", "dst2", ore, 30.0, "truck", plan, None, None, NOW,
+            )
+        }).unwrap();
+
+        let shortages = |report: &ValidationReport| report.findings.iter().filter_map(|finding| {
+            match &finding.kind {
+                FindingKind::ExportProductionShort { factory_id, missing_ipm, .. }
+                    if factory_id == "src" => Some(*missing_ipm),
+                _ => None,
+            }
+        }).collect::<Vec<_>>();
+        let initial = validate_impl(&db, &gd).unwrap();
+        assert!(shortages(&initial).is_empty());
+        assert!(!initial.findings.iter().any(|finding| matches!(
+            &finding.kind, FindingKind::LinkSourceMissingProduct { .. }
+        )));
+
+        db.with(|c| logistics_repo::link_update(c, "second", 90.0, "truck", plan, None, None, NOW))
+            .unwrap();
+        let overdrawn = validate_impl(&db, &gd).unwrap();
+        assert_eq!(shortages(&overdrawn), vec![60.0]);
+        assert!(!overdrawn.findings.iter().any(|finding| matches!(
+            &finding.kind, FindingKind::ExportSplitLayout { .. }
+                | FindingKind::ExportSplitNeedsReview { .. }
+                | FindingKind::ExportSplitterTier { .. }
+        )));
+
+        insert_machine(&db, "src", "Build_SmelterMk1_C", "Recipe_IngotIron_C");
+        assert_eq!(shortages(&validate_impl(&db, &gd).unwrap()), vec![90.0]);
     }
 
     #[test]

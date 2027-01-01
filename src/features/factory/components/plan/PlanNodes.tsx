@@ -28,12 +28,12 @@ export const PLAN_NODE_WIDTH = 250;
 
 /** Per-kind height estimates for dagre — xyflow measures the real DOM,
  * but dagre needs numbers up front. Imports grow with source rows. */
-export function planNodeHeight(node: PlanNode): number {
+export function planNodeHeight(node: PlanNode, importGapCount = 0): number {
   switch (node.kind) {
     case "recipe":
       return 150;
     case "import":
-      return 122 + node.allocations.length * 26 + (node.unassignedIpm > 0 ? 28 : 0);
+      return 122 + node.allocations.length * 26 + importGapCount * 28;
     case "raw":
       return 108;
     case "byproduct":
@@ -374,7 +374,8 @@ export interface ImportNodeProps {
   factoryIcons: Map<string, string | null>;
   /** True when a local line also builds this item (mixed sourcing). */
   hasLocal: boolean;
-  shortIpm?: number;
+  shortIpm: number;
+  unsourcedIpm: number;
   onOpenSources: (itemId: string) => void;
   onChooseImport?: (itemId: string) => void;
   onAddLocal: (itemId: string) => void;
@@ -385,7 +386,8 @@ export function ImportNodeCard({
   factoryNames,
   factoryIcons,
   hasLocal,
-  shortIpm = 0,
+  shortIpm,
+  unsourcedIpm,
   onOpenSources,
   onChooseImport,
   onAddLocal,
@@ -441,10 +443,10 @@ export function ImportNodeCard({
         </div>
       )}
 
-      {node.unassignedIpm > 0 && shortIpm === 0 && (
+      {unsourcedIpm > 0 && (
         <div className="mt-2 flex items-center gap-1.5 rounded bg-warning/15 px-2 py-1 text-[11px] text-warning">
           <TriangleAlert className="h-3 w-3 shrink-0" />
-          Unsourced · {rate(node.unassignedIpm)} — a future factory will supply this
+          Unsourced · {rate(unsourcedIpm)} — a future factory will supply this
         </div>
       )}
 

@@ -471,14 +471,33 @@ describe("ImportNodeCard", () => {
     factoryNames: new Map([["fac-wire", "Wire farm"]]),
     factoryIcons: new Map([["fac-wire", "Desc_Wire_C"]]),
     hasLocal: false,
+    shortIpm: 0,
+    unsourcedIpm: 0,
     onOpenSources: vi.fn(),
     onAddLocal: vi.fn(),
   };
 
   it("flags unsourced demand as a warning state, not an error", () => {
-    render(<ImportNodeCard node={importNode} {...baseProps} />);
+    render(<ImportNodeCard node={importNode} {...baseProps} unsourcedIpm={120} />);
     expect(screen.getByText(/Unsourced/)).toBeInTheDocument();
     expect(screen.getByText(/a future factory will supply this/)).toBeInTheDocument();
+  });
+
+  it("shows independent unsourced demand alongside a supplier shortfall", () => {
+    const node = {
+      ...importNode,
+      allocations: [{ sourceFactoryId: "fac-wire", resolvedIpm: 50 }],
+      unassignedIpm: 70,
+    };
+    const { rerender } = render(<ImportNodeCard node={node} {...baseProps} shortIpm={40} unsourcedIpm={70} />);
+    expect(screen.getByText("40/min still needed from suppliers")).toBeInTheDocument();
+    expect(screen.getByText(/Unsourced · 70\/min/)).toBeInTheDocument();
+
+    // When no unsourced row exists, the backend includes the remainder
+    // in the supplier shortfall. It should only appear once.
+    rerender(<ImportNodeCard node={node} {...baseProps} shortIpm={110} />);
+    expect(screen.getByText("110/min still needed from suppliers")).toBeInTheDocument();
+    expect(screen.queryByText(/Unsourced/)).not.toBeInTheDocument();
   });
 
   it("lists allocations with factory names and offers Build it here", async () => {

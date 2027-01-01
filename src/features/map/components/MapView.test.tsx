@@ -2262,6 +2262,7 @@ describe("<MapView /> — the tooltip's rate is the rate the advertised gesture 
     fireEvent.mouseEnter(pin);
     fireEvent.mouseUp(screen.getByAltText("Satisfactory map"), { clientX: 210, clientY: 210 });
 
+    await act(async () => {});
     expect(setClaim).not.toHaveBeenCalled();
   });
 });

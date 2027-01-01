@@ -454,7 +454,10 @@ fn write_blueprint(
             "Blueprint width and depth must be between 1 and {MAX_BLUEPRINT_EDGE_M} metres."
         )));
     }
-    if envelope.input_side.unwrap_or(Side::West) == envelope.output_side.unwrap_or(Side::East) {
+    // Match the floor renderer when a blueprint omits either face.
+    let input_side = envelope.input_side.unwrap_or(Side::South);
+    let output_side = envelope.output_side.unwrap_or(Side::North);
+    if input_side == output_side {
         return Err(invalid(
             "Choose different sides for the blueprint's input and output.",
         ));
@@ -821,6 +824,35 @@ mod tests {
                 .blueprint_id = Some("deleted-blueprint".into());
             assert!(write_floor(conn, "works", 1, missing_blueprint).is_err());
             assert_eq!(read_floor(conn, "works").unwrap().layout, initial);
+        });
+    }
+
+    #[test]
+    fn omitted_blueprint_faces_use_the_rendered_south_input_and_north_output() {
+        let db = open_factory_db();
+        let game_data = GameData::from_bundled().unwrap();
+        db.with(|conn| {
+            let blueprint: FloorBlueprint = serde_json::from_value(serde_json::json!({
+                "id": "default-smelter",
+                "name": "Default smelter",
+                "buildingId": "Build_SmelterMk1_C",
+                "widthM": 8,
+                "depthM": 8
+            }))
+            .unwrap();
+            for (input_side, output_side) in [(Some(Side::North), None), (None, Some(Side::South))] {
+                let mut same_face = blueprint.clone();
+                same_face.envelope.input_side = input_side;
+                same_face.envelope.output_side = output_side;
+                assert!(matches!(
+                    write_blueprint(conn, &game_data, same_face),
+                    Err(AppError::Invalid(message)) if message.contains("different sides")
+                ));
+            }
+
+            let saved = write_blueprint(conn, &game_data, blueprint).unwrap();
+            assert_eq!(saved.envelope.input_side, None);
+            assert_eq!(saved.envelope.output_side, None);
         });
     }
 

@@ -203,16 +203,14 @@ function renderPlanCard(data: PlanFlowData) {
       );
     }
     case "import":
-      const shortage = canvas.graph.warnings.find(
-        (warning) => warning.kind === "importShort" && warning.itemId === planNode.itemId,
-      );
+      const gaps = importGapRates(canvas.graph, planNode.itemId);
       return (
         <ImportNodeCard
           node={planNode}
           factoryNames={canvas.factoryNames}
           factoryIcons={canvas.factoryIcons}
           hasLocal={canvas.localItems.has(planNode.itemId)}
-          shortIpm={shortage?.kind === "importShort" ? shortage.gapIpm : 0}
+          {...gaps}
           onOpenSources={canvas.onOpenSources}
           onChooseImport={canvas.exportByItem.has(planNode.itemId) ? undefined : canvas.onChooseImport}
           onAddLocal={canvas.onAddLocal}
@@ -223,6 +221,16 @@ function renderPlanCard(data: PlanFlowData) {
     case "byproduct":
       return <ByproductNodeCard node={planNode} />;
   }
+}
+
+function importGapRates(graph: PlanGraph, itemId: string) {
+  let shortIpm = 0;
+  let unsourcedIpm = 0;
+  for (const warning of graph.warnings) {
+    if (warning.kind === "importShort" && warning.itemId === itemId) shortIpm = warning.gapIpm;
+    if (warning.kind === "importUnsourced" && warning.itemId === itemId) unsourcedIpm = warning.ipm;
+  }
+  return { shortIpm, unsourcedIpm };
 }
 
 const nodeTypes = { plan: PlanFlowNodeComponent };
@@ -237,7 +245,9 @@ function autoLayout(graph: PlanGraph): Map<string, { x: number; y: number }> {
     g.setGraph({ rankdir: "LR", nodesep: 72, ranksep: 220 });
     g.setDefaultEdgeLabel(() => ({}));
     for (const n of graph.nodes) {
-      g.setNode(n.nodeKey, { width: PLAN_NODE_WIDTH, height: planNodeHeight(n) });
+      const gaps = n.kind === "import" ? Object.values(importGapRates(graph, n.itemId)) : [];
+      const height = planNodeHeight(n, gaps.filter((amount) => amount > 0).length);
+      g.setNode(n.nodeKey, { width: PLAN_NODE_WIDTH, height });
     }
     for (const e of graph.edges) {
       g.setEdge(e.fromNode, e.toNode);
@@ -249,7 +259,7 @@ function autoLayout(graph: PlanGraph): Map<string, { x: number; y: number }> {
       if (!pos) continue;
       out.set(n.nodeKey, {
         x: pos.x - PLAN_NODE_WIDTH / 2,
-        y: pos.y - planNodeHeight(n) / 2,
+        y: pos.y - pos.height / 2,
       });
     }
     return out;

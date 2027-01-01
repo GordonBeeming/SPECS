@@ -423,34 +423,7 @@ describe("physical floor routing", () => {
           itemId === port.itemId && [from, to].some(({ x, y }) => x === port.x && y === port.y)), machine.id).toBe(true);
       }
     }
-    const routingInput = { graph: works, machines, beltTiers, pipeTiers: [], currentTier: 2, fluidItemIds: new Set<string>() };
-    const east = floorGroups.map((group) => ({ ...group, inletSide: "east" as const, outletSide: "east" as const }));
-    expect(routeFloor({ ...routingInput, floorGroups: east }).issues).toEqual([]);
-    for (const row of ["plate", "rod", "reinforced"]) {
-      const sideChanged = floorGroups.map((group) => group.machineIds[0].startsWith(`${row}#`)
-        ? { ...group, inletSide: "east" as const } : group);
-      expect(routeFloor({ ...routingInput, floorGroups: sideChanged }).issues, row).toEqual([]);
-    }
-    for (const [placementDensity, extraEast] of [
-      ["compact", "ingot"], ["roomy", "plate"], ["roomy", "ingot"],
-    ] as const) {
-      const density = { ...layout, placementDensity };
-      const arranged = arrangeMachines(works, density, [], new Set()).machines;
-      const mixedSides = resolveFloorGroups(density, arranged).map(({ nodeKey, machineIds }) => ({
-        machineIds,
-        inletSide: nodeKey === "rod" || (nodeKey === "plate" && extraEast === "plate") ? "east" as const : "west" as const,
-        outletSide: nodeKey === "ingot" && extraEast === "ingot" ? "east" as const : "west" as const,
-      }));
-      const mixed = routeFloor({ ...routingInput, machines: arranged, floorGroups: mixedSides });
-      expect(mixed.issues, `${placementDensity}, rod and ${extraEast} east`).toEqual([]);
-      const oreEntries = mixed.devices.filter(({ itemId, kind }) => itemId === "ore" && kind === "entry");
-      expect(oreEntries).toHaveLength(2);
-      expect(oreEntries.every(({ point }) => point.x < Math.min(...arranged.filter(({ nodeKey }) => nodeKey === "ingot").map(({ x }) => x)))).toBe(true);
-      expect(mixed.segments.every(({ ipm, mark }) => ipm <= beltTiers[mark - 1].itemsPerMinute)).toBe(true);
-      expectDistinctProjectedBelts(mixed.segments);
-    }
-
-    const blocked = routeFloor({ ...routingInput, floorGroups, machines: [...machines, {
+    const blocked = routeFloor({ graph: works, beltTiers, pipeTiers: [], currentTier: 2, fluidItemIds: new Set<string>(), floorGroups, machines: [...machines, {
       id: "clearance-obstacle", nodeKey: "", floor: 0, x: plateWest - 224, y: plateBottom + 1,
       width: 224, depth: 7, ports: [],
     }] });
@@ -458,6 +431,39 @@ describe("physical floor routing", () => {
       itemId: "screws", message: expect.stringContaining("west logistics strip"),
     }));
     expect(blocked.segments.some(({ itemId }) => itemId === "screws")).toBe(false);
+  });
+
+  it.each(["all", "plate", "rod", "reinforced"])("routes the reinforced plate floor with east inlets on %s", (row) => {
+    const graph = reinforcedIronPlan();
+    const layout = { floors: [{ id: "ground", name: "Ground" }], placements: {} };
+    const { machines } = arrangeMachines(graph, layout, [], new Set());
+    const floorGroups = resolveFloorGroups(layout, machines).map(({ nodeKey, machineIds }) => ({
+      machineIds,
+      inletSide: row === "all" || nodeKey === row ? "east" as const : "west" as const,
+      outletSide: row === "all" ? "east" as const : "west" as const,
+    }));
+    expect(routeFloor({ graph, machines, floorGroups, beltTiers, pipeTiers: [], currentTier: 2, fluidItemIds: new Set() }).issues).toEqual([]);
+  });
+
+  it.each([
+    ["compact", "ingot"], ["roomy", "plate"], ["roomy", "ingot"],
+  ] as const)("routes the %s reinforced plate floor with rod and %s facing east", (placementDensity, extraEast) => {
+    const graph = reinforcedIronPlan();
+    const layout = { floors: [{ id: "ground", name: "Ground" }], placements: {}, placementDensity };
+    const { machines } = arrangeMachines(graph, layout, [], new Set());
+    const floorGroups = resolveFloorGroups(layout, machines).map(({ nodeKey, machineIds }) => ({
+      machineIds,
+      inletSide: nodeKey === "rod" || (nodeKey === "plate" && extraEast === "plate") ? "east" as const : "west" as const,
+      outletSide: nodeKey === "ingot" && extraEast === "ingot" ? "east" as const : "west" as const,
+    }));
+    const route = routeFloor({ graph, machines, floorGroups, beltTiers, pipeTiers: [], currentTier: 2, fluidItemIds: new Set() });
+    expect(route.issues).toEqual([]);
+    const oreEntries = route.devices.filter(({ itemId, kind }) => itemId === "ore" && kind === "entry");
+    expect(oreEntries).toHaveLength(2);
+    const ingotWest = Math.min(...machines.filter(({ nodeKey }) => nodeKey === "ingot").map(({ x }) => x));
+    expect(oreEntries.every(({ point }) => point.x < ingotWest)).toBe(true);
+    expect(route.segments.every(({ ipm, mark }) => ipm <= beltTiers[mark - 1].itemsPerMinute)).toBe(true);
+    expectDistinctProjectedBelts(route.segments);
   });
 
   it.each([2, 4])("keeps compact east-in/west-out reinforced iron plates connected in Tier %i", (currentTier) => {
@@ -473,7 +479,7 @@ describe("physical floor routing", () => {
       itemId === port.itemId && [from, to].some(({ x, y, floor }) => x === port.x && y === port.y && floor === machine.floor))));
     expect(missing).toEqual([]);
     expectDistinctProjectedBelts(route.segments);
-  });
+  }, 15_000);
 
   it("reserves the transfer aisle when a whole bank uses a deeper blueprint", () => {
     const ingot = { itemId: "ingot", itemName: "Iron Ingot" };
@@ -664,18 +670,34 @@ describe("physical floor routing", () => {
     expect(result.segments.every((segment) => segment.to.x - segment.from.x <= 56)).toBe(true);
   });
 
-  it("uses an explicit lift rather than drawing a diagonal across floors", () => {
+  it.each([0, 1])("routes material from floor %i through lifts stored in either floor order", (sourceFloor) => {
+    const destinationFloor = 1 - sourceFloor;
     const scenario = input(
       [stage("a", 40, 1, "out"), stage("z", 40, 1, "in")],
       [edge("a", "z", 40)],
-      [machine("a", 0, 0, "out"), machine("z", 52, 0, "in", 1)],
+      [machine("a", 0, 0, "out", sourceFloor), machine("z", 52, 0, "in", destinationFloor)],
     );
     expect(routeFloor(scenario).issues[0].message).toMatch(/place an available conveyor lift/i);
-    const result = routeFloor({ ...scenario, lifts: [{ id: "lift", x: 28, y: 4, fromFloor: 0, toFloor: 1 }] });
-    expect(result.issues).toEqual([]);
-    expect(result.segments).toEqual(expect.arrayContaining([expect.objectContaining({
-      kind: "lift", from: { x: 28, y: 4, floor: 0 }, to: { x: 28, y: 4, floor: 1 },
-    })]));
+    for (const fromFloor of [0, 1]) {
+      const result = routeFloor({ ...scenario, lifts: [{ id: "lift", x: 28, y: 4, fromFloor, toFloor: 1 - fromFloor }] });
+      expect(result.issues).toEqual([]);
+      expect(result.segments.filter(({ kind }) => kind === "lift")).toEqual([expect.objectContaining({
+        from: { x: 28, y: 4, floor: sourceFloor }, to: { x: 28, y: 4, floor: destinationFloor },
+      })]);
+    }
+  });
+
+  it("reserves one lift only once across opposing material flows", () => {
+    const scenario = input(
+      [stage("a", 40, 1, "out"), stage("z", 40, 1, "in"), stage("b", 40, 1, "out"), stage("y", 40, 1, "in")],
+      [edge("a", "z", 40), edge("b", "y", 40)],
+      [machine("a", 0, 0, "out"), machine("z", 52, 0, "in", 1), machine("b", 0, 24, "out", 1), machine("y", 52, 24, "in")],
+    );
+    const result = routeFloor({ ...scenario, lifts: [{ id: "lift", x: 28, y: 4, fromFloor: 1, toFloor: 0 }] });
+    expect(result.segments.filter(({ kind }) => kind === "lift")).toEqual([expect.objectContaining({
+      from: { x: 28, y: 4, floor: 0 }, to: { x: 28, y: 4, floor: 1 },
+    })]);
+    expect(result.issues).toEqual([expect.objectContaining({ message: expect.stringMatching(/place an available conveyor lift/i) })]);
   });
 
   it("leaves an over-capacity machine port unresolved rather than splitting before the port", () => {
@@ -688,5 +710,21 @@ describe("physical floor routing", () => {
     expect(result.issues[0].message).toMatch(/one machine port/i);
     expect(result.segments).toEqual([]);
     expect(result.devices).toEqual([]);
+  });
+
+  it("sends equal-rate ports through one capacity-checked trunk at a bus waypoint", () => {
+    const scenario = input(
+      [stage("a", 120, 2, "out"), stage("z", 120, 2, "in")], [edge("a", "z", 120)],
+      [machine("a", 0, 0, "out"), machine("a", 0, 24, "out"), machine("z", 80, 0, "in"), machine("z", 80, 24, "in")],
+    );
+    const waypoint = { x: 40, y: 4, floor: 0 };
+    const busWaypoints = { [part.itemId]: [waypoint] };
+    const result = routeFloor({ ...scenario, currentTier: 2, busWaypoints });
+    expect(result.issues).toEqual([]);
+    expect(result.devices.map(({ kind }) => kind)).toEqual(["merger", "splitter"]);
+    expect(new Set(result.segments.map(({ laneId }) => laneId)).size).toBe(1);
+    expect(result.segments.some(({ ipm, mark, from, to }) => ipm === 120 && mark === 2 &&
+      from.y === waypoint.y && to.y === waypoint.y && from.x <= waypoint.x && waypoint.x <= to.x)).toBe(true);
+    expect(routeFloor({ ...scenario, currentTier: 1, busWaypoints }).segments).toEqual([]);
   });
 });

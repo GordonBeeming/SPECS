@@ -42,4 +42,9 @@ describe("Project Assembly readiness", () => {
     expect(await screen.findByText("1 of 2 parts available")).toBeInTheDocument();
     expect(screen.queryByText(/from zero stock/)).not.toBeInTheDocument();
   });
+
+  it("estimates completion from the unrounded free rate", async () => {
+    renderLaunch(0.0006);
+    expect(await screen.findByText("About 27777h 47m from zero stock at current free rates")).toBeInTheDocument();
+  });
 });

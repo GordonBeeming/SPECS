@@ -159,6 +159,7 @@ const GEOMETRY_EPS = 0.00001;
 const GRID = 4;
 const DEVICE_HALF_WIDTH = 2;
 export const TERMINAL_HALF_WIDTH = 0.5;
+export const FLOOR_LIFT_HALF_WIDTH_M = 2;
 const MANIFOLD_SETBACK = DEVICE_HALF_WIDTH + GRID;
 const LANE_CLEARANCE = 1;
 const MAX_PORTS_PER_LANE = 64;
@@ -427,6 +428,7 @@ function partitionLanes(
 ): Lane[] {
   const boundary = boundaryLanes(from, to, capacity, independentBoundaries);
   if (boundary) return boundary;
+  if (preferTrunk && sumRates(from) <= capacity + RATE_EPS) return [{ from: [...from], to: [...to] }];
   const sortedFrom = [...from].sort(comparePorts);
   const sortedTo = [...to].sort(comparePorts);
   const pairedFrom = stablePairs ? from : sortedFrom;
@@ -436,7 +438,6 @@ function partitionLanes(
     Math.abs(port.rate - pairedTo[i].rate) <= RATE_EPS)) {
     return pairedFrom.map((port, i) => ({ from: [port], to: [pairedTo[i]] }));
   }
-  if (preferTrunk && sumRates(from) <= capacity + RATE_EPS) return [{ from: [...from], to: [...to] }];
   const sources = sortedFrom.map((port) => ({ ...port }));
   const destinations = sortedTo.map((port) => ({ ...port }));
   const lanes: Array<{ from: FlowPort[]; to: FlowPort[] }> = [];
@@ -1741,23 +1742,27 @@ function recordConnection(
   if (!Number.isFinite(input.floorHeightM ?? 16) || (input.floorHeightM ?? 16) < 4 || (input.floorHeightM ?? 16) > 48) {
     throw Error("Configure a supported height from 4 to 48 m for this floor-to-floor link.");
   }
-  const lift = input.lifts?.find((site) =>
-    site.fromFloor === from.point.floor && site.toFloor === to.point.floor && !geometry.usedLifts.has(site.id));
-  if (!lift || Math.abs(lift.toFloor - lift.fromFloor) !== 1) {
+  const sourceFloor = from.point.floor;
+  const destinationFloor = to.point.floor;
+  const lift = input.lifts?.find(({ id, fromFloor, toFloor }) => !geometry.usedLifts.has(id) && (
+    (fromFloor === sourceFloor && toFloor === destinationFloor) ||
+    (fromFloor === destinationFloor && toFloor === sourceFloor)
+  ));
+  if (!lift || Math.abs(destinationFloor - sourceFloor) !== 1) {
     throw Error("Place an available conveyor lift between these adjacent floors.");
   }
   let visitedDestination = false;
   for (const point of through) {
-    if (point.floor === to.point.floor) visitedDestination = true;
-    if (point.floor === from.point.floor && visitedDestination) {
-      throw Error("Put the lower and upper bus waypoints in the order the belt travels.");
+    if (point.floor === destinationFloor) visitedDestination = true;
+    if (point.floor === sourceFloor && visitedDestination) {
+      throw Error("Put bus waypoints in the order the belt travels between floors.");
     }
   }
-  const lower = { x: lift.x, y: lift.y, floor: lift.fromFloor };
-  const upper = { x: lift.x, y: lift.y, floor: lift.toFloor };
-  recordPath(from, { point: lower, side: "west", owner: `lift:${lift.id}` }, through.filter((point) => point.floor === lower.floor));
-  emitSegment(lower, upper, "lift");
-  recordPath({ point: upper, side: "east", owner: `lift:${lift.id}` }, to, through.filter((point) => point.floor === upper.floor));
+  const entry = { x: lift.x, y: lift.y, floor: sourceFloor };
+  const exit = { x: lift.x, y: lift.y, floor: destinationFloor };
+  recordPath(from, { point: entry, side: "west", owner: `lift:${lift.id}` }, through.filter((point) => point.floor === sourceFloor));
+  emitSegment(entry, exit, "lift");
+  recordPath({ point: exit, side: "east", owner: `lift:${lift.id}` }, to, through.filter((point) => point.floor === destinationFloor));
   geometry.usedLifts.add(lift.id);
 }
 
@@ -1770,7 +1775,7 @@ function initialGeometry(input: FloorRoutingInput): RoutingGeometry {
     for (const floor of [lift.fromFloor, lift.toFloor]) {
       geometry.blockers.push({
         id: `lift:${lift.id}`, floor,
-        ...rectAround({ x: lift.x, y: lift.y, floor }, DEVICE_HALF_WIDTH),
+        ...rectAround({ x: lift.x, y: lift.y, floor }, FLOOR_LIFT_HALF_WIDTH_M),
       });
     }
   }
