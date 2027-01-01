@@ -195,10 +195,10 @@ describe("usePlanDesigner — a factory supplies the entire input", () => {
   it("previews on open and sends only the settled target rate to the import solver", async () => {
     const compute = vi.spyOn(plannerApi, "computePlan").mockResolvedValue({ kind: "ok", graph: cutGraph(null) });
     const requests = () => compute.mock.calls.map(([request]) => request).filter(({ imports }) =>
-      imports.some(({ itemId, sourceFactoryId, ipmCap }) => itemId === plastic && sourceFactoryId === null && ipmCap === null));
-    const { result, rerender } = renderHook(({ itemId }: { itemId: string | null }) => usePlanDesigner("fac-dest", itemId), {
-      wrapper, initialProps: { itemId: null },
-    });
+      imports?.some(({ itemId, sourceFactoryId, ipmCap }) => itemId === plastic && sourceFactoryId === null && ipmCap === null));
+    const { result, rerender } = renderHook<ReturnType<typeof usePlanDesigner>, { itemId: string | null }>(
+      ({ itemId }) => usePlanDesigner("fac-dest", itemId), { wrapper, initialProps: { itemId: null } },
+    );
     await waitFor(() => expect(result.current.working).not.toBeNull());
 
     vi.useFakeTimers();
